@@ -248,9 +248,9 @@ function Module.build(ctx)
 	---------------------------------------------------------------------
 	-- LOOK
 	---------------------------------------------------------------------
-	local ACCENT = Color3.fromRGB(150, 120, 220)   -- the colour of a ticked box (change it here)
-	local ACC_LIGHT = ACCENT:Lerp(Color3.fromRGB(255, 255, 255), 0.3)
-	local ACC_DARK = ACCENT:Lerp(Color3.fromRGB(0, 0, 0), 0.4)
+	local ACCENT = Color3.fromRGB(235, 235, 235)   -- the colour of a ticked box / highlights (change it here)
+	local ACC_LIGHT = Color3.fromRGB(255, 255, 255)
+	local ACC_DARK = Color3.fromRGB(150, 150, 150)
 	local POP_BG = Color3.fromRGB(16, 16, 16)
 	local POP_LINE = Color3.fromRGB(70, 70, 70)
 	local ROW = 20            -- height of a row
@@ -276,7 +276,19 @@ function Module.build(ctx)
 	local function inRect(obj, p)
 		local a = obj.AbsolutePosition
 		local s = obj.AbsoluteSize
-		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
+		return p.X >= a.X - 1 and p.X <= a.X + s.X + 1 and p.Y >= a.Y - 1 and p.Y <= a.Y + s.Y + 1
+	end
+
+	-- true when the click is on obj. The mouse position can be shifted by the top bar (GuiInset) compared with
+	-- AbsolutePosition depending on how the gui was made, so every possible space is tried.
+	local function pointerOver(obj, input)
+		local inset = GuiService:GetGuiInset()
+		local ip = Vector2.new(input.Position.X, input.Position.Y)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			return inRect(obj, ip) or inRect(obj, ip + inset)
+		end
+		local m = UserInputService:GetMouseLocation()
+		return inRect(obj, m) or inRect(obj, m - inset) or inRect(obj, ip) or inRect(obj, ip + inset)
 	end
 
 	-- false when the object or any parent up to the gui is hidden (tab switched, window hidden)
@@ -393,8 +405,7 @@ function Module.build(ctx)
 			and input.UserInputType ~= Enum.UserInputType.Touch then
 			return
 		end
-		local p = pointerPos(input)
-		if inRect(openPop.frame, p) or inRect(openPop.anchor, p) then
+		if pointerOver(openPop.frame, input) or pointerOver(openPop.anchor, input) then
 			return
 		end
 		closePop()
@@ -733,7 +744,7 @@ function Module.build(ctx)
 		return row
 	end
 
-	-- a cog: a filled disc, 8 teeth (four bars across it, 2px longer than the disc) and a hole.
+	-- a cog: 8 identical teeth spaced evenly around a round body with a hole in the middle (18 x 18).
 	-- returns the button and a paint(colour) function
 	local function makeGear(parent, xOff)
 		local btn = new("TextButton", {
@@ -741,18 +752,23 @@ function Module.build(ctx)
 			Text = "",
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, xOff, 0.5, 0),
-			Size = UDim2.fromOffset(16, 16),
+			Size = UDim2.fromOffset(18, 18),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, parent)
 		local parts = {}
-		local rots = { 0, 45, 90, 135 }
-		for i = 1, #rots do
+		local TEETH = 8
+		local R = 7          -- distance of the middle of a tooth from the middle of the cog
+		for i = 0, TEETH - 1 do
+			local ang = math.rad(i * (360 / TEETH))
+			-- whole pixels, rounded the same way on every side, so the teeth are mirror images of each other
+			local x = math.floor(math.sin(ang) * R + 0.5)
+			local y = math.floor(-math.cos(ang) * R + 0.5)
 			parts[#parts + 1] = new("Frame", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(3, 15),
-				Rotation = rots[i],
+				Position = UDim2.new(0.5, x, 0.5, y),
+				Size = UDim2.fromOffset(3, 4),
+				Rotation = i * (360 / TEETH),
 				BackgroundColor3 = T.Title,
 				BorderSizePixel = 0,
 				ZIndex = 2,
@@ -761,7 +777,7 @@ function Module.build(ctx)
 		local disc = new("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(11, 11),
+			Size = UDim2.fromOffset(12, 12),
 			BackgroundColor3 = T.Title,
 			BorderSizePixel = 0,
 			ZIndex = 3,
@@ -771,7 +787,7 @@ function Module.build(ctx)
 		local hole = new("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(5, 5),
+			Size = UDim2.fromOffset(6, 6),
 			BackgroundColor3 = T.Bg,
 			BorderSizePixel = 0,
 			ZIndex = 4,
@@ -840,8 +856,8 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -42, 0.5, 0),
-			Size = UDim2.fromOffset(64, ROW),
+			Position = UDim2.new(1, -44, 0.5, 0),
+			Size = UDim2.fromOffset(62, ROW),
 			Font = T.Font,
 			Text = "",
 			TextSize = LBL - 1,
@@ -930,7 +946,7 @@ function Module.build(ctx)
 
 		local ph = lbl(pop, d.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 18), LBL, T.TextHover)
 		ph.LayoutOrder = 1
-		-- accent line under the pop-out title (same colour as the ticked box)
+		-- thin line under the pop-out title (same colour as the ticked box)
 		new("Frame", {
 			LayoutOrder = 2,
 			Size = UDim2.new(1, 0, 0, 1),
