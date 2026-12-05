@@ -6,14 +6,16 @@
 --   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, Tickrate, then a "zhd extras"
 --                                group (Zee Hood only): No Slowdown, No Jump Cooldown
 --
--- Every feature is one row: [+ Name ............ switch]. Click the name to open its settings:
---   Keybind  click it, then press a key (Escape or Backspace clears it)
---   Mode     click to cycle:  Always = on while the switch is on
---                             Toggle = the keybind turns it on / off
---                             Hold   = on only while the keybind is held
---   Type     Walk Speed only (Velocity / Position / Slippery)
---   sliders  name on the left, value on the right
--- Every switch is OFF each time the script starts. Turning a feature off (or unloading) puts back
+-- Every feature is one row:  Name ............ [key] [check]
+--   [key]    shows "-" until you set one: click it, then press a key (Escape or Backspace clears it)
+--   [check]  the small square: filled = on
+--   under it, on a thin tree line:
+--     Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
+--     sliders  name on the left, "< value >" on the right (hold an arrow to repeat)
+--     Mode     drop-down:  Always = on while the box is ticked
+--                          Toggle = the key turns it on / off
+--                          Hold   = on only while the key is held
+-- Every box is unticked each time the script starts. Unticking a feature (or unloading) puts back
 -- what it changed.
 --
 -- The "keybinds" panel on the left of the window lists a feature only while it is RUNNING
@@ -154,7 +156,7 @@ function Module.build(ctx)
 		if f.key then
 			return f.key.Name
 		end
-		return "None"
+		return "-"
 	end
 
 	local KEY_SHORT = {
@@ -236,45 +238,44 @@ function Module.build(ctx)
 	end
 
 	---------------------------------------------------------------------
-	-- CONTROLS
+	-- CONTROLS (styled like the reference: label on the left, small square check on the right,
+	-- the settings hang under it on a thin tree line, "< 100 >" steppers and boxed drop-downs)
 	---------------------------------------------------------------------
-	local dragSlider = nil
+	local ACCENT = Color3.fromRGB(150, 120, 220)   -- the colour of a ticked box (change it here)
+	local TREE_COL = Color3.fromRGB(70, 70, 70)
+	local ROW = 20
 	local listening = nil
+	local holdToken = 0
 
-	local function makeSwitch(head, disabled, onChange)
+	-- the small square at the right of a feature (filled = on)
+	local function makeCheck(row, disabled, onChange)
 		local on = false
-		local track = new("TextButton", {
+		local box = new("TextButton", {
 			AutoButtonColor = false,
 			Text = "",
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(32, 16),
+			Size = UDim2.fromOffset(14, 14),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
-		}, head)
-		outline(track)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 3, 0.5, 0),
-			Size = UDim2.fromOffset(10, 10),
-			BackgroundColor3 = T.Title,
-			BorderSizePixel = 0,
-		}, track)
-
+		}, row)
+		local st = outline(box)
 		local function paint()
-			local pos = UDim2.new(0, 3, 0.5, 0)
-			local trackCol = T.Field
-			local knobCol = T.Title
 			if on then
-				pos = UDim2.new(0, 19, 0.5, 0)
-				trackCol = ON_COL
-				knobCol = T.Bg
+				box.BackgroundColor3 = ACCENT
+				st.Color = ACCENT
+			else
+				box.BackgroundColor3 = T.Field
+				st.Color = T.Line
 			end
-			TweenService:Create(knob, FAST, { Position = pos, BackgroundColor3 = knobCol }):Play()
-			TweenService:Create(track, FAST, { BackgroundColor3 = trackCol }):Play()
 		end
-
-		track.Activated:Connect(function()
+		box.MouseEnter:Connect(function()
+			if not on then
+				st.Color = T.WinLine
+			end
+		end)
+		box.MouseLeave:Connect(paint)
+		box.Activated:Connect(function()
 			if disabled then
 				return
 			end
@@ -284,21 +285,30 @@ function Module.build(ctx)
 		end)
 	end
 
-	-- a small button that shows a value; used for the key box and for the cycling Mode / Type
-	local function makeValueButton(row, text)
+	local function makeRow(parent, order, title)
+		local row = new("Frame", {
+			LayoutOrder = order,
+			Size = UDim2.new(1, 0, 0, ROW),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -120, 1, 0), 12, T.Text)
+		return row
+	end
+
+	-- a small boxed arrow button; holding it repeats (and speeds up after a while)
+	local function makeArrow(parent, text, x, onStep)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(88, 20),
+			Position = UDim2.fromOffset(x, 0),
+			Size = UDim2.fromOffset(16, ROW),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
 			Font = T.Font,
 			Text = text,
 			TextSize = 12,
 			TextColor3 = T.Text,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-		}, row)
+		}, parent)
 		local st = outline(b)
 		b.MouseEnter:Connect(function()
 			b.TextColor3 = T.TextHover
@@ -307,134 +317,186 @@ function Module.build(ctx)
 		b.MouseLeave:Connect(function()
 			b.TextColor3 = T.Text
 			st.Color = T.Line
+			holdToken = holdToken + 1
+		end)
+		b.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				holdToken = holdToken + 1
+				local mine = holdToken
+				onStep(1)
+				task.spawn(function()
+					task.wait(0.35)
+					local n = 0
+					while running and holdToken == mine do
+						n = n + 1
+						local mult = 1
+						if n > 25 then
+							mult = 5
+						end
+						onStep(mult)
+						task.wait(0.04)
+					end
+				end)
+			end
+		end)
+		b.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				holdToken = holdToken + 1
+			end
 		end)
 		return b
 	end
 
-	local function makeRow(parent, order, title)
-		local row = new("Frame", {
-			LayoutOrder = order,
-			Size = UDim2.new(1, 0, 0, 20),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-		}, parent)
-		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -94, 1, 0), 12, T.Text)
-		return row
-	end
-
-	local function makeCycle(parent, order, title, options, getValue, setValue)
-		local row = makeRow(parent, order, title)
-		local btn = makeValueButton(row, tostring(getValue()))
-		btn.Activated:Connect(function()
-			local idx = 1
-			for i = 1, #options do
-				if options[i] == getValue() then
-					idx = i
-				end
-			end
-			idx = idx + 1
-			if idx > #options then
-				idx = 1
-			end
-			setValue(options[idx])
-			btn.Text = tostring(getValue())
-		end)
-	end
-
-	local function makeSlider(parent, order, f, sl)
+	-- slider row:  name ............ [<] [ 100 ] [>]
+	local function makeStepper(parent, order, f, sl)
 		local S = { sl = sl }
-		S.row = new("Frame", {
-			LayoutOrder = order,
-			Size = UDim2.new(1, 0, 0, 32),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-		}, parent)
-		lbl(S.row, sl.name, UDim2.fromOffset(0, 0), UDim2.new(0.6, 0, 0, 16), 12, T.Text)
-		local valLbl = lbl(S.row, "", UDim2.new(0.6, 0, 0, 0), UDim2.new(0.4, 0, 0, 16), 12, T.Title,
-			Enum.TextXAlignment.Right)
+		S.row = makeRow(parent, order, sl.name)
 
-		local track = new("Frame", {
-			Position = UDim2.fromOffset(3, 21),
-			Size = UDim2.new(1, -6, 0, 4),
-			BackgroundColor3 = T.Line,
-			BorderSizePixel = 0,
-		}, S.row)
-		local fill = new("Frame", {
-			Size = UDim2.new(0, 0, 1, 0),
-			BackgroundColor3 = ON_COL,
-			BorderSizePixel = 0,
-		}, track)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0, 0, 0.5, 0),
-			Size = UDim2.fromOffset(5, 12),
-			BackgroundColor3 = T.TextHover,
-			BorderSizePixel = 0,
-			ZIndex = 2,
-		}, track)
-		local hit = new("TextButton", {
-			AutoButtonColor = false,
-			Text = "",
-			Position = UDim2.fromOffset(0, 14),
-			Size = UDim2.new(1, 0, 0, 18),
+		local grp = new("Frame", {
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(88, ROW),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			ZIndex = 3,
 		}, S.row)
+
+		local valBox = new("Frame", {
+			Position = UDim2.fromOffset(18, 0),
+			Size = UDim2.fromOffset(52, ROW),
+			BackgroundColor3 = T.Field,
+			BorderSizePixel = 0,
+		}, grp)
+		outline(valBox)
+		local valLbl = lbl(valBox, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 12, T.TextHover,
+			Enum.TextXAlignment.Center)
 
 		function S.refresh()
-			local v = f.v[sl.key]
-			local fr = (v - sl.min) / (sl.max - sl.min)
-			fill.Size = UDim2.new(fr, 0, 1, 0)
-			knob.Position = UDim2.new(fr, 0, 0.5, 0)
-			valLbl.Text = string.format(sl.fmt, v)
+			valLbl.Text = string.format(sl.fmt, f.v[sl.key])
 		end
 
-		function S.setFromX(px)
-			local w = track.AbsoluteSize.X
-			if w <= 0 then
-				return
-			end
-			local fr = math.clamp((px - track.AbsolutePosition.X) / w, 0, 1)
-			local v = sl.min + math.floor(fr * (sl.max - sl.min) / sl.step + 0.5) * sl.step
+		local function bump(dir, mult)
+			local v = f.v[sl.key] + dir * sl.step * mult
+			v = sl.min + math.floor((v - sl.min) / sl.step + 0.5) * sl.step
 			f.v[sl.key] = math.clamp(v, sl.min, sl.max)
 			S.refresh()
 		end
 
-		hit.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				dragSlider = S
-				S.setFromX(input.Position.X)
-			end
+		makeArrow(grp, "<", 0, function(m)
+			bump(-1, m)
+		end)
+		makeArrow(grp, ">", 72, function(m)
+			bump(1, m)
 		end)
 
 		S.refresh()
 		return S
 	end
 
-	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
-		if not dragSlider then
-			return
+	-- drop-down row: the list opens under the box and pushes the rows below it down
+	local function makeDropdown(parent, order, title, options, getValue, setValue)
+		local OPT = 18
+		local listH = #options * OPT + 4
+		local row = makeRow(parent, order, title)
+		local open = false
+
+		local btn = new("TextButton", {
+			AutoButtonColor = false,
+			Text = "",
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(112, ROW),
+			BackgroundColor3 = T.Field,
+			BorderSizePixel = 0,
+		}, row)
+		local st = outline(btn)
+		local valLbl = lbl(btn, "", UDim2.fromOffset(6, 0), UDim2.new(1, -24, 1, 0), 12, T.TextHover)
+		local arrow = lbl(btn, "v", UDim2.new(1, -18, 0, 0), UDim2.fromOffset(14, ROW), 11, T.Text,
+			Enum.TextXAlignment.Center)
+
+		local list = new("Frame", {
+			Position = UDim2.new(1, -112, 0, ROW + 2),
+			Size = UDim2.fromOffset(112, listH),
+			BackgroundColor3 = T.Field,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 3,
+		}, row)
+		outline(list)
+
+		local optBtns = {}
+		local function paintOptions()
+			valLbl.Text = tostring(getValue())
+			for i = 1, #optBtns do
+				if options[i] == getValue() then
+					optBtns[i].TextColor3 = T.TextHover
+				else
+					optBtns[i].TextColor3 = T.Text
+				end
+			end
 		end
-		if input.UserInputType == Enum.UserInputType.MouseMovement
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragSlider.setFromX(input.Position.X)
+
+		local function setOpen(o)
+			open = o
+			list.Visible = o
+			if o then
+				row.Size = UDim2.new(1, 0, 0, ROW + 2 + listH)
+				arrow.Text = "^"
+			else
+				row.Size = UDim2.new(1, 0, 0, ROW)
+				arrow.Text = "v"
+			end
 		end
-	end)
-	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragSlider = nil
+
+		for i = 1, #options do
+			local ob = new("TextButton", {
+				AutoButtonColor = false,
+				Position = UDim2.fromOffset(2, 2 + (i - 1) * OPT),
+				Size = UDim2.new(1, -4, 0, OPT),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Font = T.Font,
+				Text = options[i],
+				TextSize = 12,
+				TextColor3 = T.Text,
+				ZIndex = 4,
+			}, list)
+			optBtns[i] = ob
+			ob.MouseEnter:Connect(function()
+				ob.BackgroundTransparency = 0
+				ob.BackgroundColor3 = T.Line
+			end)
+			ob.MouseLeave:Connect(function()
+				ob.BackgroundTransparency = 1
+			end)
+			ob.Activated:Connect(function()
+				setValue(options[i])
+				paintOptions()
+				setOpen(false)
+			end)
 		end
-	end)
+
+		btn.MouseEnter:Connect(function()
+			st.Color = T.WinLine
+		end)
+		btn.MouseLeave:Connect(function()
+			st.Color = T.Line
+		end)
+		btn.Activated:Connect(function()
+			setOpen(not open)
+		end)
+
+		paintOptions()
+		return row
+	end
 
 	---------------------------------------------------------------------
-	-- ONE FEATURE = a header row (name + switch) and a settings box that opens under it
+	-- ONE FEATURE:  name ........ [key] [check]
+	--               settings hang under it on a tree line
 	---------------------------------------------------------------------
 	local function buildFeature(parent, f, order)
 		local d = f.def
-		local open = false
 
 		local sec = new("Frame", {
 			Name = d.id,
@@ -446,93 +508,46 @@ function Module.build(ctx)
 		}, parent)
 		new("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 6),
+			Padding = UDim.new(0, 4),
 		}, sec)
 
+		-- the toggle row
 		local head = new("Frame", {
 			Name = "Header",
 			LayoutOrder = 1,
-			Size = UDim2.new(1, 0, 0, 22),
+			Size = UDim2.new(1, 0, 0, ROW),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, sec)
+		local title = d.title
+		local titleCol = T.Text
+		if d.disabled then
+			title = title .. "  (disabled)"
+			titleCol = T.Title
+		end
+		lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -90, 1, 0), 13, titleCol)
 
-		local nameBtn = new("TextButton", {
+		-- the key: "-" until one is set; click it, then press a key (Escape / Backspace clears)
+		f.keyBtn = new("TextButton", {
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			Size = UDim2.new(1, -40, 1, 0),
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -22, 0.5, 0),
+			Size = UDim2.fromOffset(64, ROW),
 			Font = T.Font,
-			TextSize = 13,
-			TextColor3 = T.Text,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Text = "",
+			Text = keyName(f),
+			TextSize = 12,
+			TextColor3 = T.Title,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		}, head)
-
-		local function paintName()
-			local prefix = "+ "
-			if open then
-				prefix = "- "
-			end
-			local suffix = ""
-			if d.disabled then
-				suffix = "  (disabled)"
-			end
-			nameBtn.Text = prefix .. d.title .. suffix
-		end
-		paintName()
-
-		nameBtn.MouseEnter:Connect(function()
-			nameBtn.TextColor3 = T.TextHover
+		f.keyBtn.MouseEnter:Connect(function()
+			f.keyBtn.TextColor3 = T.TextHover
 		end)
-		nameBtn.MouseLeave:Connect(function()
-			nameBtn.TextColor3 = T.Text
+		f.keyBtn.MouseLeave:Connect(function()
+			f.keyBtn.TextColor3 = T.Title
 		end)
-
-		makeSwitch(head, d.disabled, function(on)
-			f.enabled = on
-			f.toggled = false
-			f.held = false
-			syncHint(f)
-		end)
-
-		-- the settings box
-		local box = new("Frame", {
-			Name = "Settings",
-			LayoutOrder = 2,
-			Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundColor3 = T.Field,
-			BorderSizePixel = 0,
-			Visible = false,
-		}, sec)
-		outline(box)
-		new("UIPadding", {
-			PaddingLeft = UDim.new(0, 8),
-			PaddingRight = UDim.new(0, 8),
-			PaddingTop = UDim.new(0, 8),
-			PaddingBottom = UDim.new(0, 8),
-		}, box)
-		new("UIListLayout", {
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 6),
-		}, box)
-
-		nameBtn.Activated:Connect(function()
-			open = not open
-			box.Visible = open
-			paintName()
-		end)
-
-		local bn = 0
-		local function boxOrder()
-			bn = bn + 1
-			return bn
-		end
-
-		-- keybind
-		local kr = makeRow(box, boxOrder(), "Keybind")
-		f.keyBtn = makeValueButton(kr, keyName(f))
 		f.keyBtn.Activated:Connect(function()
 			if listening then
 				listening.keyBtn.Text = keyName(listening)
@@ -542,22 +557,44 @@ function Module.build(ctx)
 				return
 			end
 			listening = f
-			f.keyBtn.Text = "Press a key..."
+			f.keyBtn.Text = "..."
 		end)
 
-		-- mode
-		makeCycle(box, boxOrder(), "Mode", MODES,
-			function()
-				return f.mode
-			end,
-			function(v)
-				f.mode = v
-				f.toggled = false
-				f.held = false
-				syncHint(f)
-			end)
+		makeCheck(head, d.disabled, function(on)
+			f.enabled = on
+			f.toggled = false
+			f.held = false
+			syncHint(f)
+		end)
 
-		-- type (Walk Speed only)
+		-- the settings, under a tree line
+		local wrap = new("Frame", {
+			Name = "Tree",
+			LayoutOrder = 2,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, sec)
+		local inner = new("Frame", {
+			Position = UDim2.fromOffset(16, 0),
+			Size = UDim2.new(1, -16, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, wrap)
+		new("UIListLayout", {
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Padding = UDim.new(0, 4),
+		}, inner)
+
+		local childRows = {}
+		local cn = 0
+		local function childOrder()
+			cn = cn + 1
+			return cn
+		end
+
 		local sliderRows = {}
 		local function applyShow()
 			for i = 1, #sliderRows do
@@ -567,8 +604,10 @@ function Module.build(ctx)
 				end
 			end
 		end
+
+		-- type (Walk Speed only)
 		if d.types then
-			makeCycle(box, boxOrder(), "Type", d.types,
+			childRows[#childRows + 1] = makeDropdown(inner, childOrder(), "Type", d.types,
 				function()
 					return f.type
 				end,
@@ -582,10 +621,48 @@ function Module.build(ctx)
 		-- sliders
 		if d.sliders then
 			for i = 1, #d.sliders do
-				sliderRows[#sliderRows + 1] = makeSlider(box, boxOrder(), f, d.sliders[i])
+				local s = makeStepper(inner, childOrder(), f, d.sliders[i])
+				sliderRows[#sliderRows + 1] = s
+				childRows[#childRows + 1] = s.row
 			end
 		end
+
+		-- mode (always the last one, so the tree line always ends on a visible row)
+		childRows[#childRows + 1] = makeDropdown(inner, childOrder(), "Mode", MODES,
+			function()
+				return f.mode
+			end,
+			function(v)
+				f.mode = v
+				f.toggled = false
+				f.held = false
+				syncHint(f)
+			end)
+
 		applyShow()
+
+		-- the tree: a vertical line down the left and a short tick to every row
+		for i = 1, #childRows do
+			local r = childRows[i]
+			local lineSize = UDim2.new(0, 1, 1, 8)
+			if i == #childRows then
+				lineSize = UDim2.fromOffset(1, 14)
+			end
+			new("Frame", {
+				Name = "TreeLine",
+				Position = UDim2.fromOffset(-12, -4),
+				Size = lineSize,
+				BackgroundColor3 = TREE_COL,
+				BorderSizePixel = 0,
+			}, r)
+			new("Frame", {
+				Name = "TreeTick",
+				Position = UDim2.fromOffset(-12, 10),
+				Size = UDim2.fromOffset(9, 1),
+				BackgroundColor3 = TREE_COL,
+				BorderSizePixel = 0,
+			}, r)
+		end
 	end
 
 	-- a scrolling list that fills a box
@@ -602,31 +679,18 @@ function Module.build(ctx)
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ElasticBehavior = Enum.ElasticBehavior.Never,
 		}, boxBody)
-		new("UIPadding", { PaddingRight = UDim.new(0, 6) }, sc)
+		new("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 2) }, sc)
 		new("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 8),
+			Padding = UDim.new(0, 12),
 		}, sc)
 		roots[#roots + 1] = sc
 		return sc
 	end
 
-	local function divider(parent, order)
-		new("Frame", {
-			LayoutOrder = order,
-			Size = UDim2.new(1, 0, 0, 1),
-			BackgroundColor3 = T.Line,
-			BorderSizePixel = 0,
-		}, parent)
-	end
-
-	-- adds features to a scroll list, with a thin line between two of them; returns the next order number
+	-- adds features to a scroll list; returns the next order number
 	local function buildGroup(scroll, ids, order)
 		for k = 1, #ids do
-			if k > 1 then
-				order = order + 1
-				divider(scroll, order)
-			end
 			order = order + 1
 			buildFeature(scroll, F[ids[k]], order)
 		end
@@ -648,8 +712,6 @@ function Module.build(ctx)
 		scrollB = makeScroll(bodyB)
 	end
 	local ob = buildGroup(scrollB, { "bhop", "noclip", "spider", "float", "tickrate" }, 0)
-	ob = ob + 1
-	divider(scrollB, ob)
 	ob = ob + 1
 	local zl = lbl(scrollB, "zhd extras (Zee Hood only)", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 16), 11, T.Title)
 	zl.LayoutOrder = ob
