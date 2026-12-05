@@ -3,20 +3,27 @@
 --
 -- Builds the movement features into the two boxes of the Misc tab:
 --   "movement" box (ctx.Body)  : Walk Speed, Jump Power, Inf Jump, Fly, Gravity
---   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, Tickrate, then a "zhd extras"
+--   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, then a "zhd extras"
 --                                group (Zee Hood only): No Slowdown, No Jump Cooldown
 --
 -- LOOK (matches the example menus): every row is  label ............ [key] (cog) [box]
 --   * [key]  shows [none] (dim) until you set one, then [m4] style in white. Click it, press a key
 --            (Escape / Backspace clears it).
---   * (cog)  opens a floating pop-out next to it with the rest of the settings. Click the cog again,
---            click anywhere else, press Escape or hide the window to close it.
---   * [box]  the small square: lit = on
---   * the main slider is its own row under the name:  label ............ < 100 >
---            click an arrow (hold to repeat) or drag the number left / right to scrub it.
---   * drop-downs are boxed with a small filled triangle; the open list pushes the rows below it down.
+--   * (cog)  opens a floating pop-out next to it with the rest of the settings. The pop-out fades and grows
+--            in from the cog and fades out again. Click the cog again, click anywhere else, press Escape or
+--            hide the window to close it. The cog is drawn from 8 identical teeth turned around its middle,
+--            so it is perfectly even.
+--   * [box]  the small square: lit = on (fades in and out)
+--   * the main slider is its own row under the name:  label ............ < [ 100 ] >
+--            the number sits in its own small box between two arrows, close together.
+--            - click an arrow (hold to repeat)
+--            - drag the number left / right to scrub it
+--            - CLICK the number (without dragging) to type a value: Enter or clicking away confirms,
+--              Escape cancels. The value is rounded to the step and kept inside the min / max.
+--   * drop-downs are boxed with a small filled triangle; the open list slides open and pushes the rows below
+--     it down smoothly.
 --   * the arrows and triangles are drawn from 1px rows, so they stay crisp with the pixel font.
---   * a locked feature (Tickrate) is dimmed under a cover and cannot be used.
+--   * a feature with  disabled = true  would be dimmed under a cover and could not be used (none right now).
 --   * the pop-out holds:
 --       Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
 --       sliders  any other sliders of the feature
@@ -43,6 +50,8 @@ function Module.build(ctx)
 	local T = ctx.Theme
 	local player = Players.LocalPlayer
 	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local SMOOTH = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)   -- things opening / growing
+	local SOFT_OUT = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In)  -- things closing
 
 	local SCROLL_COL = Color3.fromRGB(80, 80, 80)
 
@@ -55,6 +64,11 @@ function Module.build(ctx)
 			o.Parent = parent
 		end
 		return o
+	end
+
+	-- plays a tween
+	local function tw(obj, info, props)
+		TweenService:Create(obj, info, props):Play()
 	end
 
 	local function lbl(parent, text, pos, size, textSize, color, align)
@@ -112,8 +126,6 @@ function Module.build(ctx)
 		{ id = "spider", title = "Spider Man" },
 		{ id = "float", title = "Float",
 			sliders = { { key = "height", name = "Height", min = 0, max = 30, step = 0.5, value = 6, fmt = "%.1f" } } },
-		{ id = "tickrate", title = "Tickrate", disabled = true,
-			sliders = { { key = "rate", name = "Send Rate", min = 1, max = 1000, step = 1, value = 240, fmt = "%d" } } },
 		{ id = "noslow", title = "No Slowdown",
 			sliders = { { key = "speed", name = "Speed", min = 8, max = 60, step = 1, value = 16, fmt = "%d" } } },
 		{ id = "nojumpcd", title = "No Jump Cooldown",
@@ -258,6 +270,7 @@ function Module.build(ctx)
 	local FEATURE_GAP = 9     -- space between two features
 	local ROW_GAP = 3         -- space between the rows of one feature
 	local POP_W = 212
+	local POP_FROM = 0.94     -- the pop-out grows from this size to 1 when it opens
 	local GuiService = game:GetService("GuiService")
 	local listening = nil
 	local holdToken = 0
@@ -348,36 +361,57 @@ function Module.build(ctx)
 	---------------------------------------------------------------------
 	-- POP-OUTS: one floating panel per feature, opened by its cog. Only one is open at a time.
 	-- It lives in the gui (not in the scrolling list), so nothing can cut it off.
+	-- Opening: it fades in while it grows from POP_FROM to full size, growing out of the corner that is
+	-- level with the cog. Closing: the same, backwards, and only then is it hidden.
 	---------------------------------------------------------------------
 	local function closePop()
 		if openPop then
 			local p = openPop
 			openPop = nil
-			p.frame.Visible = false
 			p.setActive(false)
+			p.token = p.token + 1
+			local tk = p.token
+			tw(p.frame, SOFT_OUT, { GroupTransparency = 1 })
+			tw(p.scale, SOFT_OUT, { Scale = POP_FROM })
+			task.delay(SOFT_OUT.Time + 0.02, function()
+				if p.token == tk and openPop ~= p then
+					p.frame.Visible = false
+				end
+			end)
 		end
 	end
 
+	-- right edge level with the cog, just under it; flips above the cog when there is no room below.
+	-- The frame is anchored at that right edge, so the grow animation comes out of the cog's corner.
 	local function placePop(p)
 		local vp = ctx.Gui.AbsoluteSize
 		local a = p.anchor.AbsolutePosition
 		local sz = p.anchor.AbsoluteSize
-		local fw = p.frame.AbsoluteSize.X
-		local fh = p.frame.AbsoluteSize.Y
-		-- right edge level with the cog, just under it; flips above when there is no room below
-		local x = a.X + sz.X - fw
+		local sc = p.scale.Scale
+		if sc < 0.2 then
+			sc = 1
+		end
+		local fh = p.frame.AbsoluteSize.Y / sc     -- the full height (without the grow animation)
+		local x = a.X + sz.X
+		if x > vp.X - 4 then
+			x = vp.X - 4
+		end
+		if x - POP_W < 4 then
+			x = 4 + POP_W
+		end
 		local y = a.Y + sz.Y + 6
-		if x + fw > vp.X - 4 then
-			x = vp.X - 4 - fw
-		end
-		if x < 4 then
-			x = 4
-		end
+		local below = true
 		if y + fh > vp.Y - 4 then
-			y = a.Y - fh - 6
+			y = a.Y - 6
+			below = false
+			if y - fh < 4 then
+				y = 4 + fh
+			end
 		end
-		if y < 4 then
-			y = 4
+		if below then
+			p.frame.AnchorPoint = Vector2.new(1, 0)
+		else
+			p.frame.AnchorPoint = Vector2.new(1, 1)
 		end
 		p.frame.Position = UDim2.fromOffset(x, y)
 	end
@@ -389,10 +423,13 @@ function Module.build(ctx)
 		end
 		closePop()
 		openPop = p
+		p.token = p.token + 1
+		p.scale.Scale = POP_FROM
 		p.frame.GroupTransparency = 1
 		p.frame.Visible = true
 		placePop(p)
-		TweenService:Create(p.frame, FAST, { GroupTransparency = 0 }):Play()
+		tw(p.frame, SMOOTH, { GroupTransparency = 0 })
+		tw(p.scale, SMOOTH, { Scale = 1 })
 		p.setActive(true)
 	end
 
@@ -440,7 +477,7 @@ function Module.build(ctx)
 	---------------------------------------------------------------------
 	-- small controls
 	---------------------------------------------------------------------
-	-- the square at the right of a feature (gradient fill when on)
+	-- the square at the right of a feature. The gradient fill fades in / out, so ticking it is smooth.
 	local function makeCheck(row, disabled, onChange)
 		local on = false
 		local box = new("TextButton", {
@@ -453,25 +490,29 @@ function Module.build(ctx)
 			BorderSizePixel = 0,
 		}, row)
 		local st = outline(box)
-		local grad = new("UIGradient", {
+		local fill = new("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 2,
+		}, box)
+		new("UIGradient", {
 			Color = ColorSequence.new(ACC_LIGHT, ACC_DARK),
 			Rotation = 90,
-			Enabled = false,
-		}, box)
+		}, fill)
 		local function paint()
 			if on then
-				box.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-				grad.Enabled = true
-				st.Color = ACCENT
+				tw(fill, FAST, { BackgroundTransparency = 0 })
+				tw(st, FAST, { Color = ACCENT })
 			else
-				box.BackgroundColor3 = T.Field
-				grad.Enabled = false
-				st.Color = T.Line
+				tw(fill, FAST, { BackgroundTransparency = 1 })
+				tw(st, FAST, { Color = T.Line })
 			end
 		end
 		box.MouseEnter:Connect(function()
 			if not on then
-				st.Color = T.WinLine
+				tw(st, FAST, { Color = T.WinLine })
 			end
 		end)
 		box.MouseLeave:Connect(paint)
@@ -493,7 +534,7 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, parent)
-		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -120, 1, 0), LBL, T.Text)
+		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -90, 1, 0), LBL, T.Text)
 		return row
 	end
 
@@ -511,11 +552,11 @@ function Module.build(ctx)
 		local _, paintTri = makeTriangle(b, dir, 5)
 		b.MouseEnter:Connect(function()
 			paintTri(T.TextHover)
-			st.Color = T.WinLine
+			tw(st, FAST, { Color = T.WinLine })
 		end)
 		b.MouseLeave:Connect(function()
 			paintTri(T.Text)
-			st.Color = T.Line
+			tw(st, FAST, { Color = T.Line })
 			holdToken = holdToken + 1
 		end)
 		b.InputBegan:Connect(function(input)
@@ -548,34 +589,75 @@ function Module.build(ctx)
 		return b
 	end
 
-	-- slider row:  name ............ < 100 >      (drag the number left / right to scrub it)
+	-- slider row:  name ............ < [ 100 ] >
+	--   the number has its own box between the two arrows (the arrows sit close to it)
+	--   drag the number to scrub it, click it (without dragging) to type a value
+	local ARROW_W = 16
+	local VAL_W = 40
+	local PART_GAP = 2
+
 	local function makeStepper(parent, order, f, sl)
 		local S = { sl = sl }
 		S.row = makeRow(parent, order, sl.name)
 
+		local grpW = ARROW_W * 2 + VAL_W + PART_GAP * 2
 		local grp = new("Frame", {
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, 0, 0, 0),
-			Size = UDim2.fromOffset(88, ROW),
+			Size = UDim2.fromOffset(grpW, ROW),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, S.row)
 
+		-- the number box (same look as the arrows)
 		local valBtn = new("TextButton", {
 			AutoButtonColor = false,
 			Text = "",
-			Position = UDim2.fromOffset(18, 0),
-			Size = UDim2.fromOffset(52, ROW),
-			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(ARROW_W + PART_GAP, 2),
+			Size = UDim2.fromOffset(VAL_W, ROW - 4),
+			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
 		}, grp)
+		local valStroke = outline(valBtn)
 		local valLbl = lbl(valBtn, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), LBL - 1, T.TextHover,
 			Enum.TextXAlignment.Center)
+
+		-- the typing box (only shown while you edit the number)
+		local editing = false
+		local editBox = new("TextBox", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Font = T.Font,
+			Text = "",
+			TextSize = LBL - 1,
+			TextColor3 = ACC_LIGHT,
+			ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Visible = false,
+			ZIndex = 3,
+		}, valBtn)
+
+		local over = false
+		local function paintVal()
+			if editing then
+				tw(valStroke, FAST, { Color = ACCENT })
+				valLbl.TextColor3 = ACC_LIGHT
+			elseif over then
+				tw(valStroke, FAST, { Color = T.WinLine })
+				valLbl.TextColor3 = ACC_LIGHT
+			else
+				tw(valStroke, FAST, { Color = T.Line })
+				valLbl.TextColor3 = T.TextHover
+			end
+		end
 		valBtn.MouseEnter:Connect(function()
-			valLbl.TextColor3 = ACC_LIGHT
+			over = true
+			paintVal()
 		end)
 		valBtn.MouseLeave:Connect(function()
-			valLbl.TextColor3 = T.TextHover
+			over = false
+			paintVal()
 		end)
 
 		function S.refresh()
@@ -588,6 +670,52 @@ function Module.build(ctx)
 			S.refresh()
 		end
 
+		function S.beginEdit()
+			if editing then
+				return
+			end
+			editing = true
+			editBox.Text = string.format(sl.fmt, f.v[sl.key])
+			valLbl.Visible = false
+			editBox.Visible = true
+			paintVal()
+			editBox:CaptureFocus()
+			-- everything is selected, so typing replaces the number
+			editBox.SelectionStart = 1
+			editBox.CursorPosition = #editBox.Text + 1
+		end
+
+		-- only digits, a dot and a minus sign can be typed
+		editBox:GetPropertyChangedSignal("Text"):Connect(function()
+			local cleaned = string.gsub(editBox.Text, "[^%d%.%-]", "")
+			if cleaned ~= editBox.Text then
+				editBox.Text = cleaned
+			end
+		end)
+
+		-- Enter or clicking away confirms, Escape cancels
+		editBox.FocusLost:Connect(function(enterPressed, input)
+			if not editing then
+				return
+			end
+			editing = false
+			local cancelled = (input ~= nil and input.KeyCode == Enum.KeyCode.Escape)
+			if not cancelled then
+				local n = tonumber(editBox.Text)
+				if n ~= nil then
+					S.setValue(n)
+				end
+			end
+			editBox.Visible = false
+			valLbl.Visible = true
+			S.refresh()
+			paintVal()
+		end)
+
+		function S.isEditing()
+			return editing
+		end
+
 		local function bump(dir, mult)
 			S.setValue(f.v[sl.key] + dir * sl.step * mult)
 		end
@@ -595,14 +723,18 @@ function Module.build(ctx)
 		makeArrow(grp, "left", 0, function(m)
 			bump(-1, m)
 		end)
-		makeArrow(grp, "right", 72, function(m)
+		makeArrow(grp, "right", ARROW_W + PART_GAP + VAL_W + PART_GAP, function(m)
 			bump(1, m)
 		end)
 
+		-- press on the number: it scrubs when the pointer moves, and opens the editor when it does not
 		valBtn.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1
 				or input.UserInputType == Enum.UserInputType.Touch then
-				scrub = { S = S, x = input.Position.X, v = f.v[sl.key] }
+				if editing then
+					return
+				end
+				scrub = { S = S, x = input.Position.X, v = f.v[sl.key], moved = false }
 			end
 		end)
 
@@ -616,27 +748,40 @@ function Module.build(ctx)
 		end
 		if input.UserInputType == Enum.UserInputType.MouseMovement
 			or input.UserInputType == Enum.UserInputType.Touch then
-			local sl = scrub.S.sl
-			-- the whole range takes about 200 pixels, but never slower than a step every 3 pixels
-			local steps = (sl.max - sl.min) / sl.step
-			local perPx = math.max(steps / 200, 1 / 3)
-			local delta = math.floor((input.Position.X - scrub.x) * perPx)
-			scrub.S.setValue(scrub.v + delta * sl.step)
+			local dx = input.Position.X - scrub.x
+			-- a few pixels of movement turn the click into a drag
+			if not scrub.moved and math.abs(dx) >= 3 then
+				scrub.moved = true
+			end
+			if scrub.moved then
+				local sl = scrub.S.sl
+				-- the whole range takes about 200 pixels, but never slower than a step every 3 pixels
+				local steps = (sl.max - sl.min) / sl.step
+				local perPx = math.max(steps / 200, 1 / 3)
+				local delta = math.floor(dx * perPx)
+				scrub.S.setValue(scrub.v + delta * sl.step)
+			end
 		end
 	end)
 	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
+			local s = scrub
 			scrub = nil
+			-- released without moving: it was a click, so the number can be typed
+			if s and not s.moved then
+				s.S.beginEdit()
+			end
 		end
 	end)
 
-	-- drop-down row: the list opens under the box and pushes the rows below it down
+	-- drop-down row: the list slides open under the box and pushes the rows below it down
 	local function makeDropdown(parent, order, title, options, getValue, setValue)
 		local OPT = 19
 		local listH = #options * OPT + 4
 		local row = makeRow(parent, order, title)
 		local open = false
+		local token = 0
 
 		local btn = new("TextButton", {
 			AutoButtonColor = false,
@@ -664,9 +809,10 @@ function Module.build(ctx)
 
 		local list = new("Frame", {
 			Position = UDim2.new(1, -112, 0, ROW + 1),
-			Size = UDim2.fromOffset(112, listH),
+			Size = UDim2.fromOffset(112, 0),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
+			ClipsDescendants = true,
 			Visible = false,
 			ZIndex = 3,
 		}, row)
@@ -684,15 +830,25 @@ function Module.build(ctx)
 			end
 		end
 
+		-- the list grows (and the row with it) in one smooth move; closing is the same backwards
 		local function setOpen(o)
 			open = o
-			list.Visible = o
+			token = token + 1
+			local tk = token
 			triDown.Visible = not o
 			triUp.Visible = o
 			if o then
-				row.Size = UDim2.new(1, 0, 0, ROW + 1 + listH)
+				list.Visible = true
+				tw(list, SMOOTH, { Size = UDim2.fromOffset(112, listH) })
+				tw(row, SMOOTH, { Size = UDim2.new(1, 0, 0, ROW + 1 + listH) })
 			else
-				row.Size = UDim2.new(1, 0, 0, ROW)
+				tw(list, SOFT_OUT, { Size = UDim2.fromOffset(112, 0) })
+				tw(row, SOFT_OUT, { Size = UDim2.new(1, 0, 0, ROW) })
+				task.delay(SOFT_OUT.Time + 0.02, function()
+					if token == tk then
+						list.Visible = false
+					end
+				end)
 			end
 		end
 
@@ -701,6 +857,7 @@ function Module.build(ctx)
 				AutoButtonColor = false,
 				Position = UDim2.fromOffset(2, 2 + (i - 1) * OPT),
 				Size = UDim2.new(1, -4, 0, OPT),
+				BackgroundColor3 = T.Line,
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				Font = T.Font,
@@ -713,11 +870,10 @@ function Module.build(ctx)
 			new("UIPadding", { PaddingLeft = UDim.new(0, 5) }, ob)
 			optBtns[i] = ob
 			ob.MouseEnter:Connect(function()
-				ob.BackgroundTransparency = 0
-				ob.BackgroundColor3 = T.Line
+				tw(ob, FAST, { BackgroundTransparency = 0 })
 			end)
 			ob.MouseLeave:Connect(function()
-				ob.BackgroundTransparency = 1
+				tw(ob, FAST, { BackgroundTransparency = 1 })
 			end)
 			ob.Activated:Connect(function()
 				setValue(options[i])
@@ -727,12 +883,12 @@ function Module.build(ctx)
 		end
 
 		btn.MouseEnter:Connect(function()
-			st.Color = T.WinLine
+			tw(st, FAST, { Color = T.WinLine })
 			paintDown(T.TextHover)
 			paintUp(T.TextHover)
 		end)
 		btn.MouseLeave:Connect(function()
-			st.Color = T.Line
+			tw(st, FAST, { Color = T.Line })
 			paintDown(T.Text)
 			paintUp(T.Text)
 		end)
@@ -744,8 +900,11 @@ function Module.build(ctx)
 		return row
 	end
 
-	-- a cog: 8 identical teeth spaced evenly around a round body with a hole in the middle (18 x 18).
-	-- returns the button and a paint(colour) function
+	-- a cog: 8 identical teeth around a round body with a hole in the middle (18 x 18).
+	-- Every tooth sits in its own square holder that is turned around the middle of the cog (holder angle =
+	-- 0, 45, 90 ... degrees), so all 8 are exact copies of each other, evenly spaced, with no rounding in
+	-- their positions. The teeth have softly rounded corners.
+	-- returns the button and a paint(colour) function (the colour fades)
 	local function makeGear(parent, xOff)
 		local btn = new("TextButton", {
 			AutoButtonColor = false,
@@ -758,21 +917,26 @@ function Module.build(ctx)
 		}, parent)
 		local parts = {}
 		local TEETH = 8
-		local R = 7          -- distance of the middle of a tooth from the middle of the cog
 		for i = 0, TEETH - 1 do
-			local ang = math.rad(i * (360 / TEETH))
-			-- whole pixels, rounded the same way on every side, so the teeth are mirror images of each other
-			local x = math.floor(math.sin(ang) * R + 0.5)
-			local y = math.floor(-math.cos(ang) * R + 0.5)
-			parts[#parts + 1] = new("Frame", {
+			local holder = new("Frame", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.new(0.5, x, 0.5, y),
-				Size = UDim2.fromOffset(3, 4),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(18, 18),
 				Rotation = i * (360 / TEETH),
-				BackgroundColor3 = T.Title,
+				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				ZIndex = 2,
 			}, btn)
+			local tooth = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0, 0),
+				Size = UDim2.fromOffset(4, 5),
+				BackgroundColor3 = T.Title,
+				BorderSizePixel = 0,
+				ZIndex = 2,
+			}, holder)
+			new("UICorner", { CornerRadius = UDim.new(0, 1) }, tooth)
+			parts[#parts + 1] = tooth
 		end
 		local disc = new("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
@@ -795,7 +959,7 @@ function Module.build(ctx)
 		new("UICorner", { CornerRadius = UDim.new(1, 0) }, hole)
 		local function paint(c)
 			for i = 1, #parts do
-				parts[i].BackgroundColor3 = c
+				tw(parts[i], FAST, { BackgroundColor3 = c })
 			end
 		end
 		return btn, paint
@@ -896,9 +1060,9 @@ function Module.build(ctx)
 			f.toggled = false
 			f.held = false
 			if on then
-				nameLbl.TextColor3 = T.TextHover
+				tw(nameLbl, FAST, { TextColor3 = T.TextHover })
 			else
-				nameLbl.TextColor3 = idleCol
+				tw(nameLbl, FAST, { TextColor3 = idleCol })
 			end
 			syncHint(f)
 		end)
@@ -919,9 +1083,10 @@ function Module.build(ctx)
 			shown.Visible = false
 		end
 
-		-- the pop-out (lives in the gui, shown next to the cog)
+		-- the pop-out (lives in the gui, shown next to the cog). Its UIScale makes it grow in and out.
 		local pop = new("CanvasGroup", {
 			Name = d.id .. "Pop",
+			AnchorPoint = Vector2.new(1, 0),
 			Size = UDim2.fromOffset(POP_W, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundColor3 = POP_BG,
@@ -931,6 +1096,7 @@ function Module.build(ctx)
 			ZIndex = 50,
 		}, ctx.Gui)
 		roots[#roots + 1] = pop
+		local popScale = new("UIScale", { Scale = POP_FROM }, pop)
 		new("UIStroke", {
 			Color = POP_LINE,
 			Thickness = 1,
@@ -1006,7 +1172,7 @@ function Module.build(ctx)
 
 		applyShow()
 
-		local P = { frame = pop, anchor = gear, scroll = scroll }
+		local P = { frame = pop, anchor = gear, scroll = scroll, scale = popScale, token = 0 }
 		function P.setActive(on)
 			if on then
 				paintGear(ACC_LIGHT)
@@ -1120,7 +1286,7 @@ function Module.build(ctx)
 	if bodyB ~= bodyA then
 		scrollB = makeScroll(bodyB)
 	end
-	local ob = buildGroup(scrollB, { "bhop", "noclip", "spider", "float", "tickrate" }, 0)
+	local ob = buildGroup(scrollB, { "bhop", "noclip", "spider", "float" }, 0)
 	ob = ob + 1
 	makeGroupLabel(scrollB, ob, "zhd extras - Zee Hood only")
 	buildGroup(scrollB, { "noslow", "nojumpcd" }, ob)
@@ -1206,8 +1372,6 @@ function Module.build(ctx)
 	local bhopAir = false
 	local pendingJump = false
 	local lastAirJump = 0
-	local origCap = nil
-	local lastCap = nil
 	local hookOn = false
 	local hookFloor = 50
 	local hookInstalled = false
@@ -1337,12 +1501,6 @@ function Module.build(ctx)
 		end)
 	end
 
-	local function applyCap(v)
-		if type(setfflag) == "function" then
-			pcall(setfflag, "DFIntS2PhysicsSenderRate", tostring(v))
-		end
-	end
-
 	local function flyStop(hum)
 		if flyBV then
 			pcall(function()
@@ -1445,31 +1603,9 @@ function Module.build(ctx)
 		return a
 	end
 
-	-- Heartbeat: forces, fly, float, jump power, tickrate, no slowdown, no jump cooldown
+	-- Heartbeat: forces, fly, float, jump power, no slowdown, no jump cooldown
 	local function stepHB(dt)
 		local a = computeActive()
-
-		if a.tickrate then
-			if origCap == nil then
-				origCap = 15
-				if type(getfflag) == "function" then
-					local ok, v = pcall(getfflag, "DFIntS2PhysicsSenderRate")
-					local num = tonumber(v)
-					if ok and num then
-						origCap = num
-					end
-				end
-				lastCap = nil
-			end
-			if lastCap ~= F.tickrate.v.rate then
-				lastCap = F.tickrate.v.rate
-				applyCap(lastCap)
-			end
-		elseif origCap ~= nil then
-			applyCap(origCap)
-			origCap = nil
-			lastCap = nil
-		end
 
 		if a.nojumpcd then
 			installHook()
