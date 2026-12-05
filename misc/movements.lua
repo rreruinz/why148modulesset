@@ -6,19 +6,23 @@
 --   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, Tickrate, then a "zhd extras"
 --                                group (Zee Hood only): No Slowdown, No Jump Cooldown
 --
--- Every feature is one row:  Name ............ [key] (cog) [check]
---   [key]    shows [none] until you set one: click it, then press a key (Escape / Backspace clears it)
---   (cog)    opens a floating pop-out next to it with the rest of the settings. Click the cog again,
+-- LOOK (matches the example menus): every row is  label ............ [key] (cog) [box]
+--   * [key]  shows [none] (dim) until you set one, then [m4] style in white. Click it, press a key
+--            (Escape / Backspace clears it).
+--   * (cog)  opens a floating pop-out next to it with the rest of the settings. Click the cog again,
 --            click anywhere else, press Escape or hide the window to close it.
---   [check]  the small square: filled = on
---   the main slider sits right under the name as "< value >": click an arrow (hold to repeat) or
---   drag the number left / right to scrub it.
---   the pop-out holds:
---     Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
---     sliders  any other sliders of the feature
---     Mode     drop-down:  Always = on while the box is ticked
---                          Toggle = the key turns it on / off
---                          Hold   = on only while the key is held
+--   * [box]  the small square: lit = on
+--   * the main slider is its own row under the name:  label ............ < 100 >
+--            click an arrow (hold to repeat) or drag the number left / right to scrub it.
+--   * drop-downs are boxed with a small filled triangle; the open list pushes the rows below it down.
+--   * the arrows and triangles are drawn from 1px rows, so they stay crisp with the pixel font.
+--   * a locked feature (Tickrate) is dimmed under a cover and cannot be used.
+--   * the pop-out holds:
+--       Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
+--       sliders  any other sliders of the feature
+--       Mode     drop-down:  Always = on while the box is ticked
+--                            Toggle = the key turns it on / off
+--                            Hold   = on only while the key is held
 -- Every box is unticked each time the script starts. Unticking a feature (or unloading) puts back
 -- what it changed.
 --
@@ -40,7 +44,6 @@ function Module.build(ctx)
 	local player = Players.LocalPlayer
 	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-	local ON_COL = Color3.fromRGB(235, 235, 235)
 	local SCROLL_COL = Color3.fromRGB(80, 80, 80)
 
 	local function new(class, props, parent)
@@ -156,13 +159,6 @@ function Module.build(ctx)
 		return f.held
 	end
 
-	local function keyName(f)
-		if f.key then
-			return "[" .. f.key.Name .. "]"
-		end
-		return "[none]"
-	end
-
 	local KEY_SHORT = {
 		LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", RightShift = "RShift",
 		LeftAlt = "LAlt", RightAlt = "RAlt", Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
@@ -174,6 +170,14 @@ function Module.build(ctx)
 			return "None"
 		end
 		return KEY_SHORT[f.key.Name] or f.key.Name
+	end
+
+	-- "[m4]" style: lower case, in brackets
+	local function keyName(f)
+		if f.key then
+			return "[" .. string.lower(shortKey(f)) .. "]"
+		end
+		return "[none]"
 	end
 
 	---------------------------------------------------------------------
@@ -242,16 +246,17 @@ function Module.build(ctx)
 	end
 
 	---------------------------------------------------------------------
-	-- CONTROLS
-	--   label on the left, small gradient check on the right, "< 100 >" steppers (hold to repeat,
-	--   drag the number to scrub), boxed drop-downs, and a cog that opens a floating pop-out
+	-- LOOK
 	---------------------------------------------------------------------
 	local ACCENT = Color3.fromRGB(150, 120, 220)   -- the colour of a ticked box (change it here)
 	local ACC_LIGHT = ACCENT:Lerp(Color3.fromRGB(255, 255, 255), 0.3)
 	local ACC_DARK = ACCENT:Lerp(Color3.fromRGB(0, 0, 0), 0.4)
 	local POP_BG = Color3.fromRGB(16, 16, 16)
 	local POP_LINE = Color3.fromRGB(70, 70, 70)
-	local ROW = 20
+	local ROW = 20            -- height of a row
+	local LBL = 13            -- text size of every row label
+	local FEATURE_GAP = 9     -- space between two features
+	local ROW_GAP = 3         -- space between the rows of one feature
 	local POP_W = 212
 	local GuiService = game:GetService("GuiService")
 	local listening = nil
@@ -284,6 +289,48 @@ function Module.build(ctx)
 			o = o.Parent
 		end
 		return o ~= nil
+	end
+
+	-- a small filled triangle built from 1px rows, so it stays crisp with the pixel font.
+	-- dir = "up" / "down" / "left" / "right", base = the long side in px (odd number). Returns holder, paint(colour).
+	local function makeTriangle(parent, dir, base)
+		local depth = (base + 1) / 2
+		local w = base
+		local h = depth
+		if dir == "left" or dir == "right" then
+			w = depth
+			h = base
+		end
+		local holder = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(w, h),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		local bits = {}
+		for i = 0, depth - 1 do
+			local len = base - 2 * i          -- long side of this row, shrinking toward the point
+			local f = nil
+			if dir == "down" then
+				f = new("Frame", { Position = UDim2.fromOffset(i, i), Size = UDim2.fromOffset(len, 1) }, holder)
+			elseif dir == "up" then
+				f = new("Frame", { Position = UDim2.fromOffset(i, depth - 1 - i), Size = UDim2.fromOffset(len, 1) }, holder)
+			elseif dir == "right" then
+				f = new("Frame", { Position = UDim2.fromOffset(i, i), Size = UDim2.fromOffset(1, len) }, holder)
+			else
+				f = new("Frame", { Position = UDim2.fromOffset(depth - 1 - i, i), Size = UDim2.fromOffset(1, len) }, holder)
+			end
+			f.BackgroundColor3 = T.Text
+			f.BorderSizePixel = 0
+			bits[#bits + 1] = f
+		end
+		local function paint(c)
+			for i = 1, #bits do
+				bits[i].BackgroundColor3 = c
+			end
+		end
+		return holder, paint
 	end
 
 	---------------------------------------------------------------------
@@ -427,6 +474,7 @@ function Module.build(ctx)
 		end)
 	end
 
+	-- a plain row: label on the left (the controls go on the right)
 	local function makeRow(parent, order, title)
 		local row = new("Frame", {
 			LayoutOrder = order,
@@ -434,30 +482,28 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, parent)
-		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -120, 1, 0), 12, T.Text)
+		lbl(row, title, UDim2.fromOffset(0, 0), UDim2.new(1, -120, 1, 0), LBL, T.Text)
 		return row
 	end
 
-	-- a small boxed arrow button; holding it repeats (and speeds up after a while)
-	local function makeArrow(parent, text, x, onStep)
+	-- a small boxed triangle button; holding it repeats (and speeds up after a while)
+	local function makeArrow(parent, dir, x, onStep)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
-			Position = UDim2.fromOffset(x, 0),
-			Size = UDim2.fromOffset(16, ROW),
+			Text = "",
+			Position = UDim2.fromOffset(x, 2),
+			Size = UDim2.fromOffset(16, ROW - 4),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
-			Font = T.Font,
-			Text = text,
-			TextSize = 12,
-			TextColor3 = T.Text,
 		}, parent)
 		local st = outline(b)
+		local _, paintTri = makeTriangle(b, dir, 5)
 		b.MouseEnter:Connect(function()
-			b.TextColor3 = T.TextHover
+			paintTri(T.TextHover)
 			st.Color = T.WinLine
 		end)
 		b.MouseLeave:Connect(function()
-			b.TextColor3 = T.Text
+			paintTri(T.Text)
 			st.Color = T.Line
 			holdToken = holdToken + 1
 		end)
@@ -491,7 +537,7 @@ function Module.build(ctx)
 		return b
 	end
 
-	-- slider row:  name ............ [<]  100  [>]      (drag the number left / right to scrub it)
+	-- slider row:  name ............ < 100 >      (drag the number left / right to scrub it)
 	local function makeStepper(parent, order, f, sl)
 		local S = { sl = sl }
 		S.row = makeRow(parent, order, sl.name)
@@ -512,13 +558,13 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, grp)
-		local valLbl = lbl(valBtn, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 12, T.Text,
+		local valLbl = lbl(valBtn, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), LBL - 1, T.TextHover,
 			Enum.TextXAlignment.Center)
 		valBtn.MouseEnter:Connect(function()
-			valLbl.TextColor3 = T.TextHover
+			valLbl.TextColor3 = ACC_LIGHT
 		end)
 		valBtn.MouseLeave:Connect(function()
-			valLbl.TextColor3 = T.Text
+			valLbl.TextColor3 = T.TextHover
 		end)
 
 		function S.refresh()
@@ -535,10 +581,10 @@ function Module.build(ctx)
 			S.setValue(f.v[sl.key] + dir * sl.step * mult)
 		end
 
-		makeArrow(grp, "<", 0, function(m)
+		makeArrow(grp, "left", 0, function(m)
 			bump(-1, m)
 		end)
-		makeArrow(grp, ">", 72, function(m)
+		makeArrow(grp, "right", 72, function(m)
 			bump(1, m)
 		end)
 
@@ -576,7 +622,7 @@ function Module.build(ctx)
 
 	-- drop-down row: the list opens under the box and pushes the rows below it down
 	local function makeDropdown(parent, order, title, options, getValue, setValue)
-		local OPT = 18
+		local OPT = 19
 		local listH = #options * OPT + 4
 		local row = makeRow(parent, order, title)
 		local open = false
@@ -585,18 +631,28 @@ function Module.build(ctx)
 			AutoButtonColor = false,
 			Text = "",
 			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, 0, 0, 0),
-			Size = UDim2.fromOffset(112, ROW),
+			Position = UDim2.new(1, 0, 0, 1),
+			Size = UDim2.fromOffset(112, ROW - 2),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
 		}, row)
 		local st = outline(btn)
-		local valLbl = lbl(btn, "", UDim2.fromOffset(6, 0), UDim2.new(1, -24, 1, 0), 12, T.TextHover)
-		local arrow = lbl(btn, "v", UDim2.new(1, -18, 0, 0), UDim2.fromOffset(14, ROW), 11, T.Text,
-			Enum.TextXAlignment.Center)
+		local valLbl = lbl(btn, "", UDim2.fromOffset(7, 0), UDim2.new(1, -26, 1, 0), LBL - 1, T.TextHover)
+
+		-- the little filled triangle at the right of the box (points down; up while the list is open)
+		local triHolder = new("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -4, 0.5, 0),
+			Size = UDim2.fromOffset(14, 10),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, btn)
+		local triDown, paintDown = makeTriangle(triHolder, "down", 7)
+		local triUp, paintUp = makeTriangle(triHolder, "up", 7)
+		triUp.Visible = false
 
 		local list = new("Frame", {
-			Position = UDim2.new(1, -112, 0, ROW + 2),
+			Position = UDim2.new(1, -112, 0, ROW + 1),
 			Size = UDim2.fromOffset(112, listH),
 			BackgroundColor3 = T.Field,
 			BorderSizePixel = 0,
@@ -610,7 +666,7 @@ function Module.build(ctx)
 			valLbl.Text = tostring(getValue())
 			for i = 1, #optBtns do
 				if options[i] == getValue() then
-					optBtns[i].TextColor3 = T.TextHover
+					optBtns[i].TextColor3 = ACC_LIGHT
 				else
 					optBtns[i].TextColor3 = T.Text
 				end
@@ -620,12 +676,12 @@ function Module.build(ctx)
 		local function setOpen(o)
 			open = o
 			list.Visible = o
+			triDown.Visible = not o
+			triUp.Visible = o
 			if o then
-				row.Size = UDim2.new(1, 0, 0, ROW + 2 + listH)
-				arrow.Text = "^"
+				row.Size = UDim2.new(1, 0, 0, ROW + 1 + listH)
 			else
 				row.Size = UDim2.new(1, 0, 0, ROW)
-				arrow.Text = "v"
 			end
 		end
 
@@ -638,10 +694,12 @@ function Module.build(ctx)
 				BorderSizePixel = 0,
 				Font = T.Font,
 				Text = options[i],
-				TextSize = 12,
+				TextSize = LBL - 1,
 				TextColor3 = T.Text,
+				TextXAlignment = Enum.TextXAlignment.Left,
 				ZIndex = 4,
 			}, list)
+			new("UIPadding", { PaddingLeft = UDim.new(0, 5) }, ob)
 			optBtns[i] = ob
 			ob.MouseEnter:Connect(function()
 				ob.BackgroundTransparency = 0
@@ -659,9 +717,13 @@ function Module.build(ctx)
 
 		btn.MouseEnter:Connect(function()
 			st.Color = T.WinLine
+			paintDown(T.TextHover)
+			paintUp(T.TextHover)
 		end)
 		btn.MouseLeave:Connect(function()
 			st.Color = T.Line
+			paintDown(T.Text)
+			paintUp(T.Text)
 		end)
 		btn.Activated:Connect(function()
 			setOpen(not open)
@@ -723,14 +785,25 @@ function Module.build(ctx)
 		return btn, paint
 	end
 
+	-- the [key] text: dim "[none]" until a key is set, then white "[m4]"
+	local function refreshKey(f)
+		f.keyBtn.Text = keyName(f)
+		if f.key then
+			f.keyBtn.TextColor3 = T.TextHover
+		else
+			f.keyBtn.TextColor3 = T.Title
+		end
+	end
+
 	---------------------------------------------------------------------
-	-- ONE FEATURE:  name ........ [key]  (cog)  [check]
-	--   the main slider sits right under it; the cog pops out Type, the other sliders and Mode
+	-- ONE FEATURE:  name ........ [key]  (cog)  [box]
+	--   the main slider is its own row under it; the cog pops out Type, the other sliders and Mode
+	--   a locked feature gets a dim cover over the whole thing
 	---------------------------------------------------------------------
 	local function buildFeature(parent, f, order, scroll)
 		local d = f.def
 
-		local sec = new("Frame", {
+		local outer = new("Frame", {
 			Name = d.id,
 			LayoutOrder = order,
 			Size = UDim2.new(1, 0, 0, 0),
@@ -738,9 +811,16 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, parent)
+		local sec = new("Frame", {
+			Name = "Content",
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, outer)
 		new("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 4),
+			Padding = UDim.new(0, ROW_GAP),
 		}, sec)
 
 		-- the toggle row
@@ -751,13 +831,8 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, sec)
-		local title = d.title
 		local idleCol = T.Text
-		if d.disabled then
-			title = title .. "  (disabled)"
-			idleCol = T.Title
-		end
-		local nameLbl = lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -110, 1, 0), 13, idleCol)
+		local nameLbl = lbl(head, d.title, UDim2.fromOffset(0, 0), UDim2.new(1, -110, 1, 0), LBL, idleCol)
 
 		-- the key: [none] until one is set; click it, then press a key (Escape / Backspace clears)
 		f.keyBtn = new("TextButton", {
@@ -768,21 +843,28 @@ function Module.build(ctx)
 			Position = UDim2.new(1, -42, 0.5, 0),
 			Size = UDim2.fromOffset(64, ROW),
 			Font = T.Font,
-			Text = keyName(f),
-			TextSize = 12,
+			Text = "",
+			TextSize = LBL - 1,
 			TextColor3 = T.Title,
 			TextXAlignment = Enum.TextXAlignment.Right,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 		}, head)
+		refreshKey(f)
 		f.keyBtn.MouseEnter:Connect(function()
-			f.keyBtn.TextColor3 = T.TextHover
+			f.keyBtn.TextColor3 = ACC_LIGHT
 		end)
 		f.keyBtn.MouseLeave:Connect(function()
-			f.keyBtn.TextColor3 = T.Title
+			if listening == f then
+				f.keyBtn.TextColor3 = ACC_LIGHT
+			elseif f.key then
+				f.keyBtn.TextColor3 = T.TextHover
+			else
+				f.keyBtn.TextColor3 = T.Title
+			end
 		end)
 		f.keyBtn.Activated:Connect(function()
 			if listening then
-				listening.keyBtn.Text = keyName(listening)
+				refreshKey(listening)
 			end
 			if listening == f then
 				listening = nil
@@ -790,6 +872,7 @@ function Module.build(ctx)
 			end
 			listening = f
 			f.keyBtn.Text = "[...]"
+			f.keyBtn.TextColor3 = ACC_LIGHT
 		end)
 
 		makeCheck(head, d.disabled, function(on)
@@ -806,7 +889,7 @@ function Module.build(ctx)
 
 		local gear, paintGear = makeGear(head, -22)
 
-		-- always visible: the main slider
+		-- always visible: the main slider, as its own row
 		local shown = new("Frame", {
 			Name = "Main",
 			LayoutOrder = 2,
@@ -815,8 +898,7 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, sec)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, shown)
-		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, shown)
+		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, ROW_GAP) }, shown)
 		if not d.sliders then
 			shown.Visible = false
 		end
@@ -846,12 +928,14 @@ function Module.build(ctx)
 		}, pop)
 		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, pop)
 
-		local ph = lbl(pop, d.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 18), 13, T.TextHover)
+		local ph = lbl(pop, d.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 18), LBL, T.TextHover)
 		ph.LayoutOrder = 1
+		-- accent line under the pop-out title (same colour as the ticked box)
 		new("Frame", {
 			LayoutOrder = 2,
 			Size = UDim2.new(1, 0, 0, 1),
-			BackgroundColor3 = T.Line,
+			BackgroundColor3 = ACCENT,
+			BackgroundTransparency = 0.35,
 			BorderSizePixel = 0,
 		}, pop)
 
@@ -927,6 +1011,29 @@ function Module.build(ctx)
 		gear.Activated:Connect(function()
 			openPopFor(P)
 		end)
+
+		-- LOCKED: a dim cover over the whole feature that takes every click
+		if d.disabled then
+			local cover = new("Frame", {
+				Name = "LockedCover",
+				Position = UDim2.fromOffset(0, 0),
+				Size = UDim2.fromOffset(0, 0),
+				BackgroundColor3 = T.Bg,
+				BackgroundTransparency = 0.3,
+				BorderSizePixel = 0,
+				Active = true,
+				ZIndex = 10,
+			}, outer)
+			local tag = lbl(cover, "disabled", UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), LBL, T.Text,
+				Enum.TextXAlignment.Center)
+			tag.ZIndex = 11
+			local function fit()
+				local a = sec.AbsoluteSize
+				cover.Size = UDim2.fromOffset(a.X, a.Y)
+			end
+			sec:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+			fit()
+		end
 	end
 
 	-- a scrolling list that fills a box
@@ -946,7 +1053,7 @@ function Module.build(ctx)
 		new("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 2) }, sc)
 		new("UIListLayout", {
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 12),
+			Padding = UDim.new(0, FEATURE_GAP),
 		}, sc)
 		roots[#roots + 1] = sc
 		return sc
@@ -959,6 +1066,28 @@ function Module.build(ctx)
 			buildFeature(scroll, F[ids[k]], order, scroll)
 		end
 		return order
+	end
+
+	-- a small heading between two groups: a thin line with the name cut into it (like a section title)
+	local function makeGroupLabel(scroll, order, text)
+		local row = new("Frame", {
+			LayoutOrder = order,
+			Size = UDim2.new(1, 0, 0, 14),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, scroll)
+		new("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 0, 0.5, 0),
+			Size = UDim2.new(1, 0, 0, 1),
+			BackgroundColor3 = T.Line,
+			BorderSizePixel = 0,
+		}, row)
+		local t = lbl(row, text, UDim2.fromOffset(8, 0), UDim2.fromOffset(0, 14), LBL - 1, T.Title)
+		t.AutomaticSize = Enum.AutomaticSize.X
+		t.BackgroundColor3 = T.Bg
+		t.BackgroundTransparency = 0
+		new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, t)
 	end
 
 	-- where the two lists go: the "movement" box (ctx.Body) and the "extras" box of the Misc tab
@@ -977,8 +1106,7 @@ function Module.build(ctx)
 	end
 	local ob = buildGroup(scrollB, { "bhop", "noclip", "spider", "float", "tickrate" }, 0)
 	ob = ob + 1
-	local zl = lbl(scrollB, "zhd extras (Zee Hood only)", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 16), 11, T.Title)
-	zl.LayoutOrder = ob
+	makeGroupLabel(scrollB, ob, "zhd extras - Zee Hood only")
 	buildGroup(scrollB, { "noslow", "nojumpcd" }, ob)
 
 	---------------------------------------------------------------------
@@ -1007,7 +1135,7 @@ function Module.build(ctx)
 			end
 			f.toggled = false
 			f.held = false
-			f.keyBtn.Text = keyName(f)
+			refreshKey(f)
 			syncHint(f)
 			return
 		end
