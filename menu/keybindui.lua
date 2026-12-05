@@ -1,21 +1,29 @@
 -- menu/keybindui.lua  (a module for why148.lua)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- Builds the "Ui Toggle" keybind row and the "Unload" button inside the box it is given.
+-- A small panel docked on the RIGHT side of the main window (it moves with the window, fades with it,
+-- and flips to the left side if there is no room on the right). It holds the "Ui Toggle" keybind row
+-- and the "Unload" button.
 -- why148.lua loads this file from GitHub when it starts:
 --   https://raw.githubusercontent.com/rreruinz/why148modulesset/main/menu/keybindui.lua
 --
 -- ctx (given by why148.lua):
---   ctx.Body    the empty frame of the box to build into (Settings > general)
---   ctx.Theme   { Font, Text, TextHover, Line, Field, Danger }
+--   ctx.Gui     the ScreenGui (the panel is parented here, not inside the window)
+--   ctx.Window  the main window (CanvasGroup)
+--   ctx.Theme   { Font, Text, TextHover, Line, Field, Danger, Bg, WinLine, Title }
 --   ctx.Toggle  function() that hides / shows the window
 --   ctx.Unload  function() that removes the whole window
 --
--- build() returns { GetKey, SetKey, KeyButton, UnloadButton, Destroy }
+-- build() returns { Panel, GetKey, SetKey, KeyButton, UnloadButton, Destroy }
 
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local Module = {}
+
+local PANEL_W = 150
+local PANEL_H = 98
+local GAP = 10
 
 function Module.build(ctx)
 	local T = ctx.Theme
@@ -23,17 +31,54 @@ function Module.build(ctx)
 	local listening = false  -- true while the row waits for the next key press
 	local conns = {}
 
+	local panel = Instance.new("CanvasGroup")
+	panel.Name = "KeybindPanel"
+	panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+	panel.BackgroundColor3 = T.Bg
+	panel.BorderSizePixel = 0
+	panel.GroupTransparency = ctx.Window.GroupTransparency
+	panel.Visible = ctx.Window.Visible
+	panel.ZIndex = 1
+	panel.Parent = ctx.Gui
+
+	local panelStroke = Instance.new("UIStroke")
+	panelStroke.Color = T.WinLine
+	panelStroke.Thickness = 1
+	panelStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	panelStroke.Parent = panel
+
+	local title = Instance.new("TextLabel")
+	title.Name = "Title"
+	title.Position = UDim2.fromOffset(10, 6)
+	title.Size = UDim2.new(1, -20, 0, 16)
+	title.BackgroundTransparency = 1
+	title.Font = T.Font
+	title.Text = "keybind"
+	title.TextSize = 12
+	title.TextColor3 = T.Title
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = panel
+
+	local titleLine = Instance.new("Frame")
+	titleLine.Name = "TitleLine"
+	titleLine.Position = UDim2.fromOffset(0, 26)
+	titleLine.Size = UDim2.new(1, 0, 0, 1)
+	titleLine.BackgroundColor3 = T.Line
+	titleLine.BorderSizePixel = 0
+	titleLine.Parent = panel
+
 	-- Ui Toggle row: label on the left, key button on the right
 	local row = Instance.new("Frame")
 	row.Name = "UiToggleRow"
-	row.Size = UDim2.new(1, 0, 0, 20)
+	row.Position = UDim2.fromOffset(10, 36)
+	row.Size = UDim2.new(1, -20, 0, 20)
 	row.BackgroundTransparency = 1
 	row.BorderSizePixel = 0
-	row.Parent = ctx.Body
+	row.Parent = panel
 
 	local rowLabel = Instance.new("TextLabel")
 	rowLabel.Name = "Label"
-	rowLabel.Size = UDim2.new(1, -86, 1, 0)
+	rowLabel.Size = UDim2.new(1, -66, 1, 0)
 	rowLabel.BackgroundTransparency = 1
 	rowLabel.Font = T.Font
 	rowLabel.Text = "Ui Toggle"
@@ -46,13 +91,13 @@ function Module.build(ctx)
 	keyBtn.Name = "KeyButton"
 	keyBtn.AnchorPoint = Vector2.new(1, 0.5)
 	keyBtn.Position = UDim2.new(1, 0, 0.5, 0)
-	keyBtn.Size = UDim2.fromOffset(78, 20)
+	keyBtn.Size = UDim2.fromOffset(60, 20)
 	keyBtn.BackgroundColor3 = T.Field
 	keyBtn.BorderSizePixel = 0
 	keyBtn.AutoButtonColor = false
 	keyBtn.Font = T.Font
 	keyBtn.Text = "[None]"
-	keyBtn.TextSize = 13
+	keyBtn.TextSize = 12
 	keyBtn.TextColor3 = T.Text
 	keyBtn.Parent = row
 
@@ -110,18 +155,11 @@ function Module.build(ctx)
 		end
 	end)
 
-	-- Unload button, right under the row
-	local unloadRow = Instance.new("Frame")
-	unloadRow.Name = "UnloadRow"
-	unloadRow.Position = UDim2.fromOffset(0, 28)
-	unloadRow.Size = UDim2.new(1, 0, 0, 20)
-	unloadRow.BackgroundTransparency = 1
-	unloadRow.BorderSizePixel = 0
-	unloadRow.Parent = ctx.Body
-
+	-- Unload button
 	local unloadBtn = Instance.new("TextButton")
 	unloadBtn.Name = "UnloadButton"
-	unloadBtn.Size = UDim2.new(1, 0, 1, 0)
+	unloadBtn.Position = UDim2.fromOffset(10, 66)
+	unloadBtn.Size = UDim2.new(1, -20, 0, 20)
 	unloadBtn.BackgroundColor3 = T.Field
 	unloadBtn.BorderSizePixel = 0
 	unloadBtn.AutoButtonColor = false
@@ -129,7 +167,7 @@ function Module.build(ctx)
 	unloadBtn.Text = "Unload"
 	unloadBtn.TextSize = 13
 	unloadBtn.TextColor3 = T.Text
-	unloadBtn.Parent = unloadRow
+	unloadBtn.Parent = panel
 
 	local unloadStroke = Instance.new("UIStroke")
 	unloadStroke.Color = T.Line
@@ -150,7 +188,28 @@ function Module.build(ctx)
 		ctx.Unload()
 	end)
 
+	-- dock next to the window every frame: follows dragging, show / hide and its fade
+	local function dock()
+		local win = ctx.Window
+		if not win.Parent then
+			return
+		end
+		panel.Visible = win.Visible
+		panel.GroupTransparency = win.GroupTransparency
+		local ap = win.AbsolutePosition
+		local as = win.AbsoluteSize
+		local screen = ctx.Gui.AbsoluteSize
+		local x = ap.X + as.X + GAP
+		if x + PANEL_W > screen.X then
+			x = ap.X - PANEL_W - GAP
+		end
+		panel.Position = UDim2.fromOffset(math.floor(x), math.floor(ap.Y))
+	end
+	dock()
+	conns[#conns + 1] = RunService.RenderStepped:Connect(dock)
+
 	local api = {}
+	api.Panel = panel
 	api.KeyButton = keyBtn
 	api.UnloadButton = unloadBtn
 	function api.GetKey()
@@ -168,10 +227,7 @@ function Module.build(ctx)
 		end
 		conns = {}
 		pcall(function()
-			row:Destroy()
-		end)
-		pcall(function()
-			unloadRow:Destroy()
+			panel:Destroy()
 		end)
 	end
 	return api
