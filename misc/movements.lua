@@ -6,12 +6,14 @@
 --   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, Tickrate, then a "zhd extras"
 --                                group (Zee Hood only): No Slowdown, No Jump Cooldown
 --
--- Every feature is one row:  Name ............ [key] [check]
---   [key]    shows "-" until you set one: click it, then press a key (Escape or Backspace clears it)
+-- Every feature is one row:  Name ............ [key] (gear) [check]
+--   [key]    shows [none] until you set one: click it, then press a key (Escape / Backspace clears it)
+--   gear     opens the rest of the settings (click it again to close)
 --   [check]  the small square: filled = on
---   under it, on a thin tree line:
+--   the main slider sits right under the name; "< value >" steppers (hold an arrow to repeat).
+--   the gear opens:
 --     Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
---     sliders  name on the left, "< value >" on the right (hold an arrow to repeat)
+--     sliders  any other sliders of the feature
 --     Mode     drop-down:  Always = on while the box is ticked
 --                          Toggle = the key turns it on / off
 --                          Hold   = on only while the key is held
@@ -154,9 +156,9 @@ function Module.build(ctx)
 
 	local function keyName(f)
 		if f.key then
-			return f.key.Name
+			return "[" .. f.key.Name .. "]"
 		end
-		return "-"
+		return "[none]"
 	end
 
 	local KEY_SHORT = {
@@ -365,10 +367,9 @@ function Module.build(ctx)
 		local valBox = new("Frame", {
 			Position = UDim2.fromOffset(18, 0),
 			Size = UDim2.fromOffset(52, ROW),
-			BackgroundColor3 = T.Field,
+			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, grp)
-		outline(valBox)
 		local valLbl = lbl(valBox, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 12, T.TextHover,
 			Enum.TextXAlignment.Center)
 
@@ -492,11 +493,59 @@ function Module.build(ctx)
 	end
 
 	---------------------------------------------------------------------
-	-- ONE FEATURE:  name ........ [key] [check]
-	--               settings hang under it on a tree line
+	-- ONE FEATURE:  name ........ [key]  (gear)  [check]
+	--   the main slider sits right under it; the gear opens the rest (Type, extra sliders, Mode)
 	---------------------------------------------------------------------
+	-- a small cog drawn with frames (bars crossing + a ring), used as the "more settings" button
+	local function makeGear(parent, xOff)
+		local btn = new("TextButton", {
+			AutoButtonColor = false,
+			Text = "",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, xOff, 0.5, 0),
+			Size = UDim2.fromOffset(16, 16),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		local bars = {}
+		local rots = { 0, 45, 90, 135 }
+		for i = 1, #rots do
+			bars[i] = new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(2, 14),
+				Rotation = rots[i],
+				BackgroundColor3 = T.Title,
+				BorderSizePixel = 0,
+				ZIndex = 2,
+			}, btn)
+		end
+		local ring = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(9, 9),
+			BackgroundColor3 = T.Bg,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, btn)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+		local ringStroke = new("UIStroke", {
+			Color = T.Title,
+			Thickness = 2,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, ring)
+		local function paint(c)
+			for i = 1, #bars do
+				bars[i].BackgroundColor3 = c
+			end
+			ringStroke.Color = c
+		end
+		return btn, paint
+	end
+
 	local function buildFeature(parent, f, order)
 		local d = f.def
+		local open = false
 
 		local sec = new("Frame", {
 			Name = d.id,
@@ -525,15 +574,15 @@ function Module.build(ctx)
 			title = title .. "  (disabled)"
 			titleCol = T.Title
 		end
-		lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -90, 1, 0), 13, titleCol)
+		lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -110, 1, 0), 13, titleCol)
 
-		-- the key: "-" until one is set; click it, then press a key (Escape / Backspace clears)
+		-- the key: [none] until one is set; click it, then press a key (Escape / Backspace clears)
 		f.keyBtn = new("TextButton", {
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -22, 0.5, 0),
+			Position = UDim2.new(1, -42, 0.5, 0),
 			Size = UDim2.fromOffset(64, ROW),
 			Font = T.Font,
 			Text = keyName(f),
@@ -557,7 +606,7 @@ function Module.build(ctx)
 				return
 			end
 			listening = f
-			f.keyBtn.Text = "..."
+			f.keyBtn.Text = "[...]"
 		end)
 
 		makeCheck(head, d.disabled, function(on)
@@ -567,33 +616,32 @@ function Module.build(ctx)
 			syncHint(f)
 		end)
 
-		-- the settings, under a tree line
-		local wrap = new("Frame", {
-			Name = "Tree",
+		local gear, paintGear = makeGear(head, -22)
+
+		-- what is always visible: the main slider
+		local shown = new("Frame", {
+			Name = "Main",
 			LayoutOrder = 2,
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, sec)
-		local inner = new("Frame", {
-			Position = UDim2.fromOffset(16, 0),
-			Size = UDim2.new(1, -16, 0, 0),
+		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, shown)
+		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, shown)
+
+		-- what the gear opens: Type, the other sliders, Mode
+		local more = new("Frame", {
+			Name = "More",
+			LayoutOrder = 3,
+			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-		}, wrap)
-		new("UIListLayout", {
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 4),
-		}, inner)
-
-		local childRows = {}
-		local cn = 0
-		local function childOrder()
-			cn = cn + 1
-			return cn
-		end
+			Visible = false,
+		}, sec)
+		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, more)
+		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, more)
 
 		local sliderRows = {}
 		local function applyShow()
@@ -605,9 +653,14 @@ function Module.build(ctx)
 			end
 		end
 
-		-- type (Walk Speed only)
+		local mn = 0
+		local function moreOrder()
+			mn = mn + 1
+			return mn
+		end
+
 		if d.types then
-			childRows[#childRows + 1] = makeDropdown(inner, childOrder(), "Type", d.types,
+			makeDropdown(more, moreOrder(), "Type", d.types,
 				function()
 					return f.type
 				end,
@@ -618,17 +671,21 @@ function Module.build(ctx)
 				end)
 		end
 
-		-- sliders
 		if d.sliders then
 			for i = 1, #d.sliders do
-				local s = makeStepper(inner, childOrder(), f, d.sliders[i])
-				sliderRows[#sliderRows + 1] = s
-				childRows[#childRows + 1] = s.row
+				local parentFrame = more
+				local ord = moreOrder()
+				if i == 1 then
+					parentFrame = shown
+					ord = 1
+				end
+				sliderRows[#sliderRows + 1] = makeStepper(parentFrame, ord, f, d.sliders[i])
 			end
+		else
+			shown.Visible = false
 		end
 
-		-- mode (always the last one, so the tree line always ends on a visible row)
-		childRows[#childRows + 1] = makeDropdown(inner, childOrder(), "Mode", MODES,
+		makeDropdown(more, moreOrder(), "Mode", MODES,
 			function()
 				return f.mode
 			end,
@@ -641,28 +698,25 @@ function Module.build(ctx)
 
 		applyShow()
 
-		-- the tree: a vertical line down the left and a short tick to every row
-		for i = 1, #childRows do
-			local r = childRows[i]
-			local lineSize = UDim2.new(0, 1, 1, 8)
-			if i == #childRows then
-				lineSize = UDim2.fromOffset(1, 14)
+		gear.MouseEnter:Connect(function()
+			paintGear(T.TextHover)
+		end)
+		gear.MouseLeave:Connect(function()
+			if open then
+				paintGear(T.TextHover)
+			else
+				paintGear(T.Title)
 			end
-			new("Frame", {
-				Name = "TreeLine",
-				Position = UDim2.fromOffset(-12, -4),
-				Size = lineSize,
-				BackgroundColor3 = TREE_COL,
-				BorderSizePixel = 0,
-			}, r)
-			new("Frame", {
-				Name = "TreeTick",
-				Position = UDim2.fromOffset(-12, 10),
-				Size = UDim2.fromOffset(9, 1),
-				BackgroundColor3 = TREE_COL,
-				BorderSizePixel = 0,
-			}, r)
-		end
+		end)
+		gear.Activated:Connect(function()
+			open = not open
+			more.Visible = open
+			if open then
+				paintGear(T.TextHover)
+			else
+				paintGear(T.Title)
+			end
+		end)
 	end
 
 	-- a scrolling list that fills a box
