@@ -5,16 +5,78 @@
 -- to the left of the window (shorter than the window, top edges level, draggable).
 --
 -- ctx: Gui, Window, Body, Theme, Toggle, Unload
--- build() returns { GetKey, SetKey, KeyButton, UnloadButton, Panel, Destroy }
+-- build() returns { GetKey, SetKey, KeyButton, UnloadButton, Panel, PanelBody, Destroy }
 
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 
 local Module = {}
 
-local PANEL_W = 150
+local PANEL_W = 160
 local PANEL_H = 130     -- <- make this smaller / bigger to change the panel height
 local PANEL_GAP = 10    -- space between the panel and the window
 local PANEL_BAR = 30    -- header height (same as the window's top bar)
+local ROW_H = 24        -- height of the keybind row and the Unload button
+local ROW_GAP = 8
+local CORNER = 4        -- corner radius (set to 0 for square corners)
+
+local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local function tween(obj, props)
+	TweenService:Create(obj, FAST, props):Play()
+end
+
+local function make(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	obj.Parent = parent
+	return obj
+end
+
+local function corner(parent)
+	make("UICorner", { CornerRadius = UDim.new(0, CORNER) }, parent)
+end
+
+local function stroke(parent, color)
+	return make("UIStroke", {
+		Color = color,
+		Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, parent)
+end
+
+local function label(parent, T, props)
+	local base = {
+		BackgroundTransparency = 1,
+		Font = T.Font,
+		TextSize = 13,
+		TextColor3 = T.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	return make("TextLabel", base, parent)
+end
+
+local function button(parent, T, props)
+	local base = {
+		BackgroundColor3 = T.Field,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = T.Font,
+		TextSize = 13,
+		TextColor3 = T.Text,
+	}
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	local btn = make("TextButton", base, parent)
+	corner(btn)
+	return btn, stroke(btn, T.Line)
+end
 
 function Module.build(ctx)
 	local T = ctx.Theme
@@ -25,63 +87,55 @@ function Module.build(ctx)
 	---------------------------------------------------------------
 	-- Ui Toggle row
 	---------------------------------------------------------------
-	local row = Instance.new("Frame")
-	row.Name = "UiToggleRow"
-	row.Size = UDim2.new(1, 0, 0, 20)
-	row.BackgroundTransparency = 1
-	row.BorderSizePixel = 0
-	row.Parent = ctx.Body
+	local row = make("Frame", {
+		Name = "UiToggleRow",
+		Size = UDim2.new(1, 0, 0, ROW_H),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, ctx.Body)
 
-	local rowLabel = Instance.new("TextLabel")
-	rowLabel.Name = "Label"
-	rowLabel.Size = UDim2.new(1, -86, 1, 0)
-	rowLabel.BackgroundTransparency = 1
-	rowLabel.Font = T.Font
-	rowLabel.Text = "Ui Toggle"
-	rowLabel.TextSize = 13
-	rowLabel.TextColor3 = T.Text
-	rowLabel.TextXAlignment = Enum.TextXAlignment.Left
-	rowLabel.Parent = row
+	label(row, T, {
+		Name = "Label",
+		Size = UDim2.new(1, -86, 1, 0),
+		Text = "Ui Toggle",
+	})
 
-	local keyBtn = Instance.new("TextButton")
-	keyBtn.Name = "KeyButton"
-	keyBtn.AnchorPoint = Vector2.new(1, 0.5)
-	keyBtn.Position = UDim2.new(1, 0, 0.5, 0)
-	keyBtn.Size = UDim2.fromOffset(78, 20)
-	keyBtn.BackgroundColor3 = T.Field
-	keyBtn.BorderSizePixel = 0
-	keyBtn.AutoButtonColor = false
-	keyBtn.Font = T.Font
-	keyBtn.Text = "[None]"
-	keyBtn.TextSize = 13
-	keyBtn.TextColor3 = T.Text
-	keyBtn.Parent = row
+	local keyBtn, keyStroke = button(row, T, {
+		Name = "KeyButton",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(78, ROW_H),
+		Text = "None",
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
 
-	local keyStroke = Instance.new("UIStroke")
-	keyStroke.Color = T.Line
-	keyStroke.Thickness = 1
-	keyStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	keyStroke.Parent = keyBtn
+	local keyHover = false
+	local panelKey = nil -- label in the side panel, created below
 
 	local function paintKey()
-		if listening then
-			keyBtn.Text = "[...]"
-			keyBtn.TextColor3 = T.TextHover
-		elseif key then
-			keyBtn.Text = "[" .. key.Name .. "]"
-			keyBtn.TextColor3 = T.Text
-		else
-			keyBtn.Text = "[None]"
-			keyBtn.TextColor3 = T.Text
+		local name = "None"
+		if key then
+			name = key.Name
 		end
+		if listening then
+			keyBtn.Text = "..."
+		else
+			keyBtn.Text = name
+		end
+		if panelKey then
+			panelKey.Text = name
+		end
+		local lit = listening or keyHover
+		tween(keyBtn, { TextColor3 = lit and T.TextHover or T.Text })
+		tween(keyStroke, { Color = listening and T.TextHover or T.Line })
 	end
 
 	keyBtn.MouseEnter:Connect(function()
-		if not listening then
-			keyBtn.TextColor3 = T.TextHover
-		end
+		keyHover = true
+		paintKey()
 	end)
 	keyBtn.MouseLeave:Connect(function()
+		keyHover = false
 		paintKey()
 	end)
 	keyBtn.Activated:Connect(function()
@@ -95,7 +149,9 @@ function Module.build(ctx)
 				return
 			end
 			listening = false
-			if input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Unknown then
+			if input.KeyCode == Enum.KeyCode.Backspace then
+				key = nil -- Backspace clears the bind, Escape cancels
+			elseif input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Unknown then
 				key = input.KeyCode
 			end
 			paintKey()
@@ -112,39 +168,30 @@ function Module.build(ctx)
 	---------------------------------------------------------------
 	-- Unload button
 	---------------------------------------------------------------
-	local unloadRow = Instance.new("Frame")
-	unloadRow.Name = "UnloadRow"
-	unloadRow.Position = UDim2.fromOffset(0, 28)
-	unloadRow.Size = UDim2.new(1, 0, 0, 20)
-	unloadRow.BackgroundTransparency = 1
-	unloadRow.BorderSizePixel = 0
-	unloadRow.Parent = ctx.Body
+	local unloadRow = make("Frame", {
+		Name = "UnloadRow",
+		Position = UDim2.fromOffset(0, ROW_H + ROW_GAP),
+		Size = UDim2.new(1, 0, 0, ROW_H),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, ctx.Body)
 
-	local unloadBtn = Instance.new("TextButton")
-	unloadBtn.Name = "UnloadButton"
-	unloadBtn.Size = UDim2.new(1, 0, 1, 0)
-	unloadBtn.BackgroundColor3 = T.Field
-	unloadBtn.BorderSizePixel = 0
-	unloadBtn.AutoButtonColor = false
-	unloadBtn.Font = T.Font
-	unloadBtn.Text = "Unload"
-	unloadBtn.TextSize = 13
-	unloadBtn.TextColor3 = T.Text
-	unloadBtn.Parent = unloadRow
+	local unloadBtn, unloadStroke = button(unloadRow, T, {
+		Name = "UnloadButton",
+		Size = UDim2.new(1, 0, 1, 0),
+		Text = "Unload",
+	})
 
-	local unloadStroke = Instance.new("UIStroke")
-	unloadStroke.Color = T.Line
-	unloadStroke.Thickness = 1
-	unloadStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	unloadStroke.Parent = unloadBtn
+	local function paintUnload(hover)
+		tween(unloadBtn, { TextColor3 = hover and T.Danger or T.Text })
+		tween(unloadStroke, { Color = hover and T.Danger or T.Line })
+	end
 
 	unloadBtn.MouseEnter:Connect(function()
-		unloadBtn.TextColor3 = T.Danger
-		unloadStroke.Color = T.Danger
+		paintUnload(true)
 	end)
 	unloadBtn.MouseLeave:Connect(function()
-		unloadBtn.TextColor3 = T.Text
-		unloadStroke.Color = T.Line
+		paintUnload(false)
 	end)
 	unloadBtn.Activated:Connect(function()
 		ctx.Unload()
@@ -159,66 +206,87 @@ function Module.build(ctx)
 
 	-- the window is centred (anchor 0.5,0.5), so its top-left is half its size back from the
 	-- centre; the panel uses the same reference point, so the tops match from the very first frame
-	local panel = Instance.new("CanvasGroup")
-	panel.Name = "KeybindsPanel"
-	panel.AnchorPoint = Vector2.new(1, 0)
-	panel.Position = UDim2.new(
-		win.Position.X.Scale, win.Position.X.Offset - winW / 2 - PANEL_GAP,
-		win.Position.Y.Scale, win.Position.Y.Offset - winH / 2
-	)
-	panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
-	panel.BackgroundColor3 = T.Bg
-	panel.BorderSizePixel = 0
-	panel.GroupTransparency = win.GroupTransparency
-	panel.Visible = win.Visible
-	panel.Parent = ctx.Gui
+	local panel = make("CanvasGroup", {
+		Name = "KeybindsPanel",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(
+			win.Position.X.Scale, win.Position.X.Offset - winW / 2 - PANEL_GAP,
+			win.Position.Y.Scale, win.Position.Y.Offset - winH / 2
+		),
+		Size = UDim2.fromOffset(PANEL_W, PANEL_H),
+		BackgroundColor3 = T.Bg,
+		BorderSizePixel = 0,
+		GroupTransparency = win.GroupTransparency,
+		Visible = win.Visible,
+	}, ctx.Gui)
+	corner(panel)
+	local panelStroke = stroke(panel, T.WinLine)
+	panelStroke.Transparency = win.GroupTransparency
 
-	local panelStroke = Instance.new("UIStroke")
-	panelStroke.Color = T.WinLine
-	panelStroke.Thickness = 1
-	panelStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	panelStroke.Parent = panel
+	local panelBar = make("Frame", {
+		Name = "Bar",
+		Size = UDim2.new(1, 0, 0, PANEL_BAR),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = true,
+	}, panel)
 
-	local panelBar = Instance.new("Frame")
-	panelBar.Name = "Bar"
-	panelBar.Size = UDim2.new(1, 0, 0, PANEL_BAR)
-	panelBar.BackgroundTransparency = 1
-	panelBar.BorderSizePixel = 0
-	panelBar.Active = true
-	panelBar.Parent = panel
+	label(panelBar, T, {
+		Name = "Title",
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		Text = "keybinds",
+		TextSize = 14,
+	})
 
-	local panelTitle = Instance.new("TextLabel")
-	panelTitle.Name = "Title"
-	panelTitle.Position = UDim2.fromOffset(12, 0)
-	panelTitle.Size = UDim2.new(1, -24, 1, 0)
-	panelTitle.BackgroundTransparency = 1
-	panelTitle.Font = T.Font
-	panelTitle.Text = "keybinds"
-	panelTitle.TextSize = 14
-	panelTitle.TextColor3 = T.Text
-	panelTitle.TextXAlignment = Enum.TextXAlignment.Left
-	panelTitle.Parent = panelBar
+	make("Frame", {
+		Name = "BarLine",
+		Position = UDim2.fromOffset(0, PANEL_BAR),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = T.Line,
+		BorderSizePixel = 0,
+	}, panel)
 
-	local panelLine = Instance.new("Frame")
-	panelLine.Name = "BarLine"
-	panelLine.Position = UDim2.fromOffset(0, PANEL_BAR)
-	panelLine.Size = UDim2.new(1, 0, 0, 1)
-	panelLine.BackgroundColor3 = T.Line
-	panelLine.BorderSizePixel = 0
-	panelLine.Parent = panel
+	local panelBody = make("Frame", {
+		Name = "Body",
+		Position = UDim2.fromOffset(12, PANEL_BAR + 9),
+		Size = UDim2.new(1, -24, 1, -(PANEL_BAR + 17)),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, panel)
 
-	-- empty area for keybind entries later
-	local panelBody = Instance.new("Frame")
-	panelBody.Name = "Body"
-	panelBody.Position = UDim2.fromOffset(10, PANEL_BAR + 8)
-	panelBody.Size = UDim2.new(1, -20, 1, -(PANEL_BAR + 16))
-	panelBody.BackgroundTransparency = 1
-	panelBody.BorderSizePixel = 0
-	panelBody.Parent = panel
+	-- entries stack top to bottom; add more rows to panelBody as needed
+	make("UIListLayout", {
+		Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, panelBody)
+
+	local entry = make("Frame", {
+		Name = "UiToggleEntry",
+		Size = UDim2.new(1, 0, 0, 18),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, panelBody)
+
+	label(entry, T, {
+		Name = "Action",
+		Size = UDim2.new(0.55, 0, 1, 0),
+		Text = "Ui Toggle",
+	})
+
+	panelKey = label(entry, T, {
+		Name = "Key",
+		Position = UDim2.new(0.55, 0, 0, 0),
+		Size = UDim2.new(0.45, 0, 1, 0),
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = "None",
+	})
 
 	-- follow the window's fade + hide / show so the panel appears and disappears with it
 	conns[#conns + 1] = win:GetPropertyChangedSignal("GroupTransparency"):Connect(function()
 		panel.GroupTransparency = win.GroupTransparency
+		panelStroke.Transparency = win.GroupTransparency
 	end)
 	conns[#conns + 1] = win:GetPropertyChangedSignal("Visible"):Connect(function()
 		panel.Visible = win.Visible
@@ -234,9 +302,11 @@ function Module.build(ctx)
 			dragging = true
 			dragStart = input.Position
 			startPos = panel.Position
-			input.Changed:Connect(function()
+			local ended
+			ended = input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
 					dragging = false
+					ended:Disconnect()
 				end
 			end)
 		end
