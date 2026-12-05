@@ -6,12 +6,14 @@
 --   "extras"   box             : Bunny Hop, No Clip, Spider Man, Float, Tickrate, then a "zhd extras"
 --                                group (Zee Hood only): No Slowdown, No Jump Cooldown
 --
--- Every feature is one row:  Name ............ [key] (gear) [check]
+-- Every feature is one row:  Name ............ [key] (cog) [check]
 --   [key]    shows [none] until you set one: click it, then press a key (Escape / Backspace clears it)
---   gear     opens the rest of the settings (click it again to close)
+--   (cog)    opens a floating pop-out next to it with the rest of the settings. Click the cog again,
+--            click anywhere else, press Escape or hide the window to close it.
 --   [check]  the small square: filled = on
---   the main slider sits right under the name; "< value >" steppers (hold an arrow to repeat).
---   the gear opens:
+--   the main slider sits right under the name as "< value >": click an arrow (hold to repeat) or
+--   drag the number left / right to scrub it.
+--   the pop-out holds:
 --     Type     Walk Speed only (Velocity / Position / Slippery), a drop-down
 --     sliders  any other sliders of the feature
 --     Mode     drop-down:  Always = on while the box is ticked
@@ -240,16 +242,147 @@ function Module.build(ctx)
 	end
 
 	---------------------------------------------------------------------
-	-- CONTROLS (styled like the reference: label on the left, small square check on the right,
-	-- the settings hang under it on a thin tree line, "< 100 >" steppers and boxed drop-downs)
+	-- CONTROLS
+	--   label on the left, small gradient check on the right, "< 100 >" steppers (hold to repeat,
+	--   drag the number to scrub), boxed drop-downs, and a cog that opens a floating pop-out
 	---------------------------------------------------------------------
 	local ACCENT = Color3.fromRGB(150, 120, 220)   -- the colour of a ticked box (change it here)
-	local TREE_COL = Color3.fromRGB(70, 70, 70)
+	local ACC_LIGHT = ACCENT:Lerp(Color3.fromRGB(255, 255, 255), 0.3)
+	local ACC_DARK = ACCENT:Lerp(Color3.fromRGB(0, 0, 0), 0.4)
+	local POP_BG = Color3.fromRGB(16, 16, 16)
+	local POP_LINE = Color3.fromRGB(70, 70, 70)
 	local ROW = 20
+	local POP_W = 212
+	local GuiService = game:GetService("GuiService")
 	local listening = nil
 	local holdToken = 0
+	local scrub = nil
+	local openPop = nil
 
-	-- the small square at the right of a feature (filled = on)
+	-- where the pointer is, in the same space as AbsolutePosition (the gui ignores the top inset)
+	local function pointerPos(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			local inset = GuiService:GetGuiInset()
+			return Vector2.new(input.Position.X + inset.X, input.Position.Y + inset.Y)
+		end
+		return UserInputService:GetMouseLocation()
+	end
+
+	local function inRect(obj, p)
+		local a = obj.AbsolutePosition
+		local s = obj.AbsoluteSize
+		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
+	end
+
+	-- false when the object or any parent up to the gui is hidden (tab switched, window hidden)
+	local function isShown(obj)
+		local o = obj
+		while o and o ~= ctx.Gui do
+			if o:IsA("GuiObject") and not o.Visible then
+				return false
+			end
+			o = o.Parent
+		end
+		return o ~= nil
+	end
+
+	---------------------------------------------------------------------
+	-- POP-OUTS: one floating panel per feature, opened by its cog. Only one is open at a time.
+	-- It lives in the gui (not in the scrolling list), so nothing can cut it off.
+	---------------------------------------------------------------------
+	local function closePop()
+		if openPop then
+			local p = openPop
+			openPop = nil
+			p.frame.Visible = false
+			p.setActive(false)
+		end
+	end
+
+	local function placePop(p)
+		local vp = ctx.Gui.AbsoluteSize
+		local a = p.anchor.AbsolutePosition
+		local sz = p.anchor.AbsoluteSize
+		local fw = p.frame.AbsoluteSize.X
+		local fh = p.frame.AbsoluteSize.Y
+		-- right edge level with the cog, just under it; flips above when there is no room below
+		local x = a.X + sz.X - fw
+		local y = a.Y + sz.Y + 6
+		if x + fw > vp.X - 4 then
+			x = vp.X - 4 - fw
+		end
+		if x < 4 then
+			x = 4
+		end
+		if y + fh > vp.Y - 4 then
+			y = a.Y - fh - 6
+		end
+		if y < 4 then
+			y = 4
+		end
+		p.frame.Position = UDim2.fromOffset(x, y)
+	end
+
+	local function openPopFor(p)
+		if openPop == p then
+			closePop()
+			return
+		end
+		closePop()
+		openPop = p
+		p.frame.GroupTransparency = 1
+		p.frame.Visible = true
+		placePop(p)
+		TweenService:Create(p.frame, FAST, { GroupTransparency = 0 }):Play()
+		p.setActive(true)
+	end
+
+	-- click outside closes it; so does Escape (handled in the key handler below) and hiding the window
+	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
+		if not openPop then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local p = pointerPos(input)
+		if inRect(openPop.frame, p) or inRect(openPop.anchor, p) then
+			return
+		end
+		closePop()
+	end)
+
+	-- follow the cog while the window is dragged or the list is scrolled
+	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+		if not openPop then
+			return
+		end
+		local p = openPop
+		if not isShown(p.anchor) then
+			closePop()
+			return
+		end
+		local sa = p.scroll.AbsolutePosition
+		local ss = p.scroll.AbsoluteSize
+		local ac = p.anchor.AbsolutePosition + p.anchor.AbsoluteSize / 2
+		if ac.Y < sa.Y or ac.Y > sa.Y + ss.Y then
+			closePop()
+			return
+		end
+		placePop(p)
+	end)
+
+	conns[#conns + 1] = ctx.Window:GetPropertyChangedSignal("GroupTransparency"):Connect(function()
+		if ctx.Window.GroupTransparency > 0.05 then
+			closePop()
+		end
+	end)
+
+	---------------------------------------------------------------------
+	-- small controls
+	---------------------------------------------------------------------
+	-- the square at the right of a feature (gradient fill when on)
 	local function makeCheck(row, disabled, onChange)
 		local on = false
 		local box = new("TextButton", {
@@ -262,12 +395,19 @@ function Module.build(ctx)
 			BorderSizePixel = 0,
 		}, row)
 		local st = outline(box)
+		local grad = new("UIGradient", {
+			Color = ColorSequence.new(ACC_LIGHT, ACC_DARK),
+			Rotation = 90,
+			Enabled = false,
+		}, box)
 		local function paint()
 			if on then
-				box.BackgroundColor3 = ACCENT
+				box.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+				grad.Enabled = true
 				st.Color = ACCENT
 			else
 				box.BackgroundColor3 = T.Field
+				grad.Enabled = false
 				st.Color = T.Line
 			end
 		end
@@ -351,7 +491,7 @@ function Module.build(ctx)
 		return b
 	end
 
-	-- slider row:  name ............ [<] [ 100 ] [>]
+	-- slider row:  name ............ [<]  100  [>]      (drag the number left / right to scrub it)
 	local function makeStepper(parent, order, f, sl)
 		local S = { sl = sl }
 		S.row = makeRow(parent, order, sl.name)
@@ -364,24 +504,35 @@ function Module.build(ctx)
 			BorderSizePixel = 0,
 		}, S.row)
 
-		local valBox = new("Frame", {
+		local valBtn = new("TextButton", {
+			AutoButtonColor = false,
+			Text = "",
 			Position = UDim2.fromOffset(18, 0),
 			Size = UDim2.fromOffset(52, ROW),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, grp)
-		local valLbl = lbl(valBox, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 12, T.TextHover,
+		local valLbl = lbl(valBtn, "", UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 12, T.Text,
 			Enum.TextXAlignment.Center)
+		valBtn.MouseEnter:Connect(function()
+			valLbl.TextColor3 = T.TextHover
+		end)
+		valBtn.MouseLeave:Connect(function()
+			valLbl.TextColor3 = T.Text
+		end)
 
 		function S.refresh()
 			valLbl.Text = string.format(sl.fmt, f.v[sl.key])
 		end
 
-		local function bump(dir, mult)
-			local v = f.v[sl.key] + dir * sl.step * mult
+		function S.setValue(v)
 			v = sl.min + math.floor((v - sl.min) / sl.step + 0.5) * sl.step
 			f.v[sl.key] = math.clamp(v, sl.min, sl.max)
 			S.refresh()
+		end
+
+		local function bump(dir, mult)
+			S.setValue(f.v[sl.key] + dir * sl.step * mult)
 		end
 
 		makeArrow(grp, "<", 0, function(m)
@@ -391,9 +542,37 @@ function Module.build(ctx)
 			bump(1, m)
 		end)
 
+		valBtn.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				scrub = { S = S, x = input.Position.X, v = f.v[sl.key] }
+			end
+		end)
+
 		S.refresh()
 		return S
 	end
+
+	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
+		if not scrub then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch then
+			local sl = scrub.S.sl
+			-- the whole range takes about 200 pixels, but never slower than a step every 3 pixels
+			local steps = (sl.max - sl.min) / sl.step
+			local perPx = math.max(steps / 200, 1 / 3)
+			local delta = math.floor((input.Position.X - scrub.x) * perPx)
+			scrub.S.setValue(scrub.v + delta * sl.step)
+		end
+	end)
+	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			scrub = nil
+		end
+	end)
 
 	-- drop-down row: the list opens under the box and pushes the rows below it down
 	local function makeDropdown(parent, order, title, options, getValue, setValue)
@@ -492,11 +671,8 @@ function Module.build(ctx)
 		return row
 	end
 
-	---------------------------------------------------------------------
-	-- ONE FEATURE:  name ........ [key]  (gear)  [check]
-	--   the main slider sits right under it; the gear opens the rest (Type, extra sliders, Mode)
-	---------------------------------------------------------------------
-	-- a small cog drawn with frames (bars crossing + a ring), used as the "more settings" button
+	-- a cog: a filled disc, 8 teeth (four bars across it, 2px longer than the disc) and a hole.
+	-- returns the button and a paint(colour) function
 	local function makeGear(parent, xOff)
 		local btn = new("TextButton", {
 			AutoButtonColor = false,
@@ -507,45 +683,52 @@ function Module.build(ctx)
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 		}, parent)
-		local bars = {}
+		local parts = {}
 		local rots = { 0, 45, 90, 135 }
 		for i = 1, #rots do
-			bars[i] = new("Frame", {
+			parts[#parts + 1] = new("Frame", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
 				Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(2, 14),
+				Size = UDim2.fromOffset(3, 15),
 				Rotation = rots[i],
 				BackgroundColor3 = T.Title,
 				BorderSizePixel = 0,
 				ZIndex = 2,
 			}, btn)
 		end
-		local ring = new("Frame", {
+		local disc = new("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(9, 9),
-			BackgroundColor3 = T.Bg,
+			Size = UDim2.fromOffset(11, 11),
+			BackgroundColor3 = T.Title,
 			BorderSizePixel = 0,
 			ZIndex = 3,
 		}, btn)
-		new("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
-		local ringStroke = new("UIStroke", {
-			Color = T.Title,
-			Thickness = 2,
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		}, ring)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, disc)
+		parts[#parts + 1] = disc
+		local hole = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(5, 5),
+			BackgroundColor3 = T.Bg,
+			BorderSizePixel = 0,
+			ZIndex = 4,
+		}, btn)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, hole)
 		local function paint(c)
-			for i = 1, #bars do
-				bars[i].BackgroundColor3 = c
+			for i = 1, #parts do
+				parts[i].BackgroundColor3 = c
 			end
-			ringStroke.Color = c
 		end
 		return btn, paint
 	end
 
-	local function buildFeature(parent, f, order)
+	---------------------------------------------------------------------
+	-- ONE FEATURE:  name ........ [key]  (cog)  [check]
+	--   the main slider sits right under it; the cog pops out Type, the other sliders and Mode
+	---------------------------------------------------------------------
+	local function buildFeature(parent, f, order, scroll)
 		local d = f.def
-		local open = false
 
 		local sec = new("Frame", {
 			Name = d.id,
@@ -569,12 +752,12 @@ function Module.build(ctx)
 			BorderSizePixel = 0,
 		}, sec)
 		local title = d.title
-		local titleCol = T.Text
+		local idleCol = T.Text
 		if d.disabled then
 			title = title .. "  (disabled)"
-			titleCol = T.Title
+			idleCol = T.Title
 		end
-		lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -110, 1, 0), 13, titleCol)
+		local nameLbl = lbl(head, title, UDim2.fromOffset(0, 0), UDim2.new(1, -110, 1, 0), 13, idleCol)
 
 		-- the key: [none] until one is set; click it, then press a key (Escape / Backspace clears)
 		f.keyBtn = new("TextButton", {
@@ -613,12 +796,17 @@ function Module.build(ctx)
 			f.enabled = on
 			f.toggled = false
 			f.held = false
+			if on then
+				nameLbl.TextColor3 = T.TextHover
+			else
+				nameLbl.TextColor3 = idleCol
+			end
 			syncHint(f)
 		end)
 
 		local gear, paintGear = makeGear(head, -22)
 
-		-- what is always visible: the main slider
+		-- always visible: the main slider
 		local shown = new("Frame", {
 			Name = "Main",
 			LayoutOrder = 2,
@@ -629,19 +817,43 @@ function Module.build(ctx)
 		}, sec)
 		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, shown)
 		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, shown)
+		if not d.sliders then
+			shown.Visible = false
+		end
 
-		-- what the gear opens: Type, the other sliders, Mode
-		local more = new("Frame", {
-			Name = "More",
-			LayoutOrder = 3,
-			Size = UDim2.new(1, 0, 0, 0),
+		-- the pop-out (lives in the gui, shown next to the cog)
+		local pop = new("CanvasGroup", {
+			Name = d.id .. "Pop",
+			Size = UDim2.fromOffset(POP_W, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundTransparency = 1,
+			BackgroundColor3 = POP_BG,
 			BorderSizePixel = 0,
 			Visible = false,
-		}, sec)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, more)
-		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, more)
+			GroupTransparency = 1,
+			ZIndex = 50,
+		}, ctx.Gui)
+		roots[#roots + 1] = pop
+		new("UIStroke", {
+			Color = POP_LINE,
+			Thickness = 1,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, pop)
+		new("UIPadding", {
+			PaddingLeft = UDim.new(0, 10),
+			PaddingRight = UDim.new(0, 10),
+			PaddingTop = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 10),
+		}, pop)
+		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, pop)
+
+		local ph = lbl(pop, d.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 18), 13, T.TextHover)
+		ph.LayoutOrder = 1
+		new("Frame", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, 0, 0, 1),
+			BackgroundColor3 = T.Line,
+			BorderSizePixel = 0,
+		}, pop)
 
 		local sliderRows = {}
 		local function applyShow()
@@ -653,14 +865,14 @@ function Module.build(ctx)
 			end
 		end
 
-		local mn = 0
-		local function moreOrder()
-			mn = mn + 1
-			return mn
+		local pn = 2
+		local function popOrder()
+			pn = pn + 1
+			return pn
 		end
 
 		if d.types then
-			makeDropdown(more, moreOrder(), "Type", d.types,
+			makeDropdown(pop, popOrder(), "Type", d.types,
 				function()
 					return f.type
 				end,
@@ -673,19 +885,15 @@ function Module.build(ctx)
 
 		if d.sliders then
 			for i = 1, #d.sliders do
-				local parentFrame = more
-				local ord = moreOrder()
 				if i == 1 then
-					parentFrame = shown
-					ord = 1
+					sliderRows[#sliderRows + 1] = makeStepper(shown, 1, f, d.sliders[i])
+				else
+					sliderRows[#sliderRows + 1] = makeStepper(pop, popOrder(), f, d.sliders[i])
 				end
-				sliderRows[#sliderRows + 1] = makeStepper(parentFrame, ord, f, d.sliders[i])
 			end
-		else
-			shown.Visible = false
 		end
 
-		makeDropdown(more, moreOrder(), "Mode", MODES,
+		makeDropdown(pop, popOrder(), "Mode", MODES,
 			function()
 				return f.mode
 			end,
@@ -698,24 +906,26 @@ function Module.build(ctx)
 
 		applyShow()
 
+		local P = { frame = pop, anchor = gear, scroll = scroll }
+		function P.setActive(on)
+			if on then
+				paintGear(ACC_LIGHT)
+			else
+				paintGear(T.Title)
+			end
+		end
 		gear.MouseEnter:Connect(function()
-			paintGear(T.TextHover)
+			if openPop ~= P then
+				paintGear(T.TextHover)
+			end
 		end)
 		gear.MouseLeave:Connect(function()
-			if open then
-				paintGear(T.TextHover)
-			else
+			if openPop ~= P then
 				paintGear(T.Title)
 			end
 		end)
 		gear.Activated:Connect(function()
-			open = not open
-			more.Visible = open
-			if open then
-				paintGear(T.TextHover)
-			else
-				paintGear(T.Title)
-			end
+			openPopFor(P)
 		end)
 	end
 
@@ -746,7 +956,7 @@ function Module.build(ctx)
 	local function buildGroup(scroll, ids, order)
 		for k = 1, #ids do
 			order = order + 1
-			buildFeature(scroll, F[ids[k]], order)
+			buildFeature(scroll, F[ids[k]], order, scroll)
 		end
 		return order
 	end
@@ -779,6 +989,11 @@ function Module.build(ctx)
 			return
 		end
 		if input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+
+		if input.KeyCode == Enum.KeyCode.Escape and not listening and openPop then
+			closePop()
 			return
 		end
 
