@@ -12,7 +12,7 @@ local UserInputService = game:GetService("UserInputService")
 local Module = {}
 
 local PANEL_W = 150
-local PANEL_H = 150     -- <- make this smaller / bigger to change the panel height
+local PANEL_H = 220     -- <- make this smaller / bigger to change the panel height
 local PANEL_GAP = 10    -- space between the panel and the window
 local PANEL_BAR = 30    -- header height (same as the window's top bar)
 
