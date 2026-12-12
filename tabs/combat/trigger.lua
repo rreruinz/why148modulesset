@@ -1283,7 +1283,7 @@ function Trigger.build(container, ctx)
 			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(width or 100, 20),
 			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 3,
 		}, row)
-		stroke(box)
+		stroke(box, Color3.fromRGB(33, 33, 39)) -- faint outline
 		local valLbl = text(box, string.lower(tostring(api:Get(key))), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, T.TEXT_HOVER)
 		valLbl.ZIndex = 4
 		local setCaret = makeCaret(box)
@@ -1436,8 +1436,8 @@ function Trigger.build(container, ctx)
 		nameLbl.ZIndex = 2
 
 		if row.dropdown then
-			nameLbl.Size = UDim2.new(1, -110, 1, 0)
-			makeDropdownBox(r, row.dropdown, 100)
+			nameLbl.Size = UDim2.new(1, -170, 1, 0)
+			makeDropdownBox(r, row.dropdown, 160)
 		end
 
 		local anchor = r   -- the key box / value label replaces this below
