@@ -1480,16 +1480,21 @@ function Trigger.build(container, ctx)
 	end
 
 	for si, sec in ipairs(SECTIONS) do
+		-- ONE divider between two sections (none above the first); combat.lua already draws the background behind the page
+		if si > 1 then
+			mk("Frame", {
+				Name = "Divider" .. si, LayoutOrder = si * 2 - 1, Size = UDim2.new(1, 0, 0, 1),
+				BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0,
+			}, list)
+		end
 		local box = mk("Frame", {
-			Name = sec.title, LayoutOrder = si, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
+			Name = sec.title, LayoutOrder = si * 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1, BorderSizePixel = 0,
 		}, list)
-		stroke(box)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, box)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2) }, box)
 		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, box)
 		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, box)
 		text(head, sec.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 14), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
-		mk("Frame", { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, head)
 		local n = 1
 		for _, row in ipairs(sec.rows) do
 			n = n + 1
