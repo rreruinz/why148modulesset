@@ -1,57 +1,27 @@
 -- trigger.lua  (tabs/combat page, built by combat.lua inside the Hub)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- The engine (createTriggerbot) is unchanged. The page is a short list in the Hub's own theme:
---
---   triggerbot                       a small header with a thin line under it
+-- Same features as before, smaller code. The page is a short list in the Hub's own theme:
 --   [#] Triggerbot          [...]    [#] = square gradient button (click to turn on / off)
 --   [ ] Require Tool                 the key box on the right: click it, press a key (Esc / Backspace clears)
---   ...
 --
--- RIGHT-CLICK a row (or left-click a row that has no square) to open its panel: it fades and grows in,
--- anchored to the bottom left of that row, so it floats just under the row instead of beside it. It smoothly
--- resizes to fit whatever is inside it, every time that changes (for example the mode list opening).
---   * the key box: narrow "[...]" while you are picking a key, and smoothly widens to fit "[LeftShift]" (or
---     whatever you set) once it is set.
---   * Triggerbot's panel: a "show in list" row (a tiny gradient square, does nothing yet - for later) and a
---     "mode" row with a real drop-down (hold / toggle / always, defaults to hold) that opens its list under
---     itself with the same smooth resize.
---   * Fire Method, Hit Part and Crosshair are rows of their own with a vertical list of their options.
---   * the other panels hold sliders.
--- Close a panel by clicking anywhere outside its row, or with Escape.
+-- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
+--   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
+--   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
+--     the box), so the first pop-out never grows or changes size.
+--   * Fire Method / Hit Part / Crosshair hold a vertical list of options, the other pop-outs hold sliders.
+-- Click outside to close: a click outside the drop-down closes only the drop-down, a click outside everything
+-- closes both. Escape closes the drop-down first, then the pop-out.
 --
 -- Build signature (what the Hub calls): Trigger.build(page, ctx) -> { Api = triggerbot, Unload = fn }
--- ctx (from the Hub): Make, Theme, Load, Width, Height, NoDragTag
+-- ctx (from the Hub): Make, Theme, NoDragTag
 
 local CONFIG = {
-	Enabled = false,
-	Key = Enum.KeyCode.T,
-	Mode = "Toggle",
-	HitPart = "Any",
-	FireMethod = "Tool Activate",
-	RequireTool = false,
-	MinDist = 0,
-	MaxDist = 1000,
-	TeamCheck = true,
-	ForceFieldCheck = true,
-	HealthCheck = false,
-	MinHealth = 20,
-	KnockedCheck = false,
-	DelayMs = 0,
-	RandomDelay = false,
-	RandMin = 10,
-	RandMax = 60,
-	ReleaseMs = 15,
-	CooldownMs = 0,
-	GraceMs = 50,
-	HitboxPx = 6,
-	LeadMs = 40,
-	AutoLead = false,
-	MaxLeadStuds = 10,
-	Rings = 2,
-	RingRays = 8,
-	LosRays = 7,
-	MaxCandidates = 6,
+	Enabled = false, Key = Enum.KeyCode.T, Mode = "Toggle", HitPart = "Any", FireMethod = "Tool Activate",
+	RequireTool = false, MinDist = 0, MaxDist = 1000, TeamCheck = true, ForceFieldCheck = true,
+	HealthCheck = false, MinHealth = 20, KnockedCheck = false, DelayMs = 0, RandomDelay = false,
+	RandMin = 10, RandMax = 60, ReleaseMs = 15, CooldownMs = 0, GraceMs = 50, HitboxPx = 6, LeadMs = 40,
+	AutoLead = false, MaxLeadStuds = 10, Rings = 2, RingRays = 8, LosRays = 7, MaxCandidates = 6,
 	CrosshairMode = "Auto",
 }
 
@@ -75,30 +45,22 @@ local BOOLS = {
 	HealthCheck = true, KnockedCheck = true, RandomDelay = true, AutoLead = true,
 }
 
+-- ray against one axis of a box (slab method)
 local function slab(o, d, h, tmin, tmax)
 	if math.abs(d) < 1e-9 then
-		if o < -h or o > h then
-			return false, tmin, tmax
-		end
-		return true, tmin, tmax
+		return not (o < -h or o > h), tmin, tmax
 	end
-	local t1 = (-h - o) / d
-	local t2 = (h - o) / d
+	local t1, t2 = (-h - o) / d, (h - o) / d
 	if t1 > t2 then
 		t1, t2 = t2, t1
 	end
-	if t1 > tmin then
-		tmin = t1
-	end
-	if t2 < tmax then
-		tmax = t2
-	end
+	tmin = math.max(tmin, t1)
+	tmax = math.min(tmax, t2)
 	return tmin <= tmax, tmin, tmax
 end
 
 local function rayBox(origin, dir, cf, half)
-	local lo = cf:PointToObjectSpace(origin)
-	local ld = cf:VectorToObjectSpace(dir)
+	local lo, ld = cf:PointToObjectSpace(origin), cf:VectorToObjectSpace(dir)
 	local ok, t0, t1 = slab(lo.X, ld.X, half.X, 0, math.huge)
 	if not ok then
 		return nil
@@ -115,14 +77,13 @@ local function rayBox(origin, dir, cf, half)
 end
 
 ---------------------------------------------------------------------
--- THE ENGINE (unchanged)
+-- THE ENGINE (same behaviour, tighter code)
 ---------------------------------------------------------------------
 local function createTriggerbot(userOpts)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
-	local UserInputService = game:GetService("UserInputService")
+	local UIS = game:GetService("UserInputService")
 	local player = Players.LocalPlayer
-
 	local STEP_NAME = string.format("Y1TriggerStep_%d_%d", math.floor(os.clock() * 1000), math.random(1, 1000000))
 
 	local S = {}
@@ -130,22 +91,11 @@ local function createTriggerbot(userOpts)
 		S[k] = v
 	end
 
-	local running = true
-	local armed = false
-	local firing = false
-	local firingTool = nil
-	local firingMethod = "Tool"
-	local mouseVia = "exec"
-	local mouseIgnoreUntil = 0
-	local waitStart = nil
-	local fireStart = 0
-	local lastShot = -1000
-	local lastHit = -1000
-	local curDelay = 0
-	local conns = {}
-	local stateCbs = {}
-	local lastNote = ""
-
+	local running, armed, firing = true, false, false
+	local firingTool, firingMethod, mouseVia = nil, "Tool", "exec"
+	local mouseIgnoreUntil, waitStart, fireStart = 0, nil, 0
+	local lastShot, lastHit, curDelay = -1000, -1000, 0
+	local conns, stateCbs, lastNote = {}, {}, ""
 	local det = { hit = false, stage = nil, rays = 0, candidates = 0 }
 
 	local function notify()
@@ -159,21 +109,17 @@ local function createTriggerbot(userOpts)
 		end
 	end
 
-	local mousePress = nil
-	local mouseRelease = nil
-	do
-		local okP, fnP = pcall(function()
-			return mouse1press
-		end)
-		local okR, fnR = pcall(function()
-			return mouse1release
-		end)
-		if okP and type(fnP) == "function" then
-			mousePress = fnP
-		end
-		if okR and type(fnR) == "function" then
-			mouseRelease = fnR
-		end
+	local okP, mousePress = pcall(function()
+		return mouse1press
+	end)
+	local okR, mouseRelease = pcall(function()
+		return mouse1release
+	end)
+	if not okP or type(mousePress) ~= "function" then
+		mousePress = nil
+	end
+	if not okR or type(mouseRelease) ~= "function" then
+		mouseRelease = nil
 	end
 
 	local vim = nil
@@ -183,21 +129,17 @@ local function createTriggerbot(userOpts)
 
 	local function holdingTool()
 		local char = player.Character
-		if not char then
-			return nil
-		end
-		return char:FindFirstChildOfClass("Tool")
+		return char and char:FindFirstChildOfClass("Tool") or nil
 	end
 
 	local function vimButton(down)
 		if vim == nil then
 			return false
 		end
-		local m = UserInputService:GetMouseLocation()
-		local ok = pcall(function()
+		local m = UIS:GetMouseLocation()
+		return (pcall(function()
 			vim:SendMouseButtonEvent(m.X, m.Y, 0, down, game, 0)
-		end)
-		return ok
+		end))
 	end
 
 	local function pressFire()
@@ -206,9 +148,9 @@ local function createTriggerbot(userOpts)
 				return false
 			end
 			firingTool = nil
+			mouseIgnoreUntil = os.clock() + 0.3
 			if mousePress ~= nil and mouseRelease ~= nil then
 				mouseVia = "exec"
-				mouseIgnoreUntil = os.clock() + 0.3
 				if pcall(mousePress) then
 					firingMethod = "Mouse"
 					return true
@@ -222,13 +164,11 @@ local function createTriggerbot(userOpts)
 			end
 			return false
 		end
-
 		local tool = holdingTool()
 		if not tool then
 			return false
 		end
-		firingMethod = "Tool"
-		firingTool = tool
+		firingMethod, firingTool = "Tool", tool
 		tool:Activate()
 		return true
 	end
@@ -273,11 +213,7 @@ local function createTriggerbot(userOpts)
 	end
 
 	local function refreshArmed()
-		if S.Enabled and S.Mode == "Always" then
-			setArmed(true)
-		else
-			setArmed(false)
-		end
+		setArmed(S.Enabled and S.Mode == "Always")
 	end
 
 	local clsCache = {}
@@ -286,32 +222,21 @@ local function createTriggerbot(userOpts)
 		local be = char:FindFirstChild("BodyEffects")
 		if be == nil then
 			local folder = workspace:FindFirstChild("Players")
-			local model = nil
-			if folder then
-				model = folder:FindFirstChild(char.Name)
-			end
-			if model then
-				be = model:FindFirstChild("BodyEffects")
-			end
+			local model = folder and folder:FindFirstChild(char.Name)
+			be = model and model:FindFirstChild("BodyEffects")
 		end
-		if be then
-			local ko = be:FindFirstChild("K.O")
-			if ko and ko:IsA("BoolValue") then
-				return ko.Value
-			end
-		end
-		return false
+		local ko = be and be:FindFirstChild("K.O")
+		return (ko and ko:IsA("BoolValue") and ko.Value) or false
 	end
 
+	-- "ok" = can be shot, "block" = a target we must not shoot, "skip" = look through it
 	local function classify(plr, char, hum)
 		local c = clsCache[char]
 		if c ~= nil then
 			return c
 		end
 		local result = "ok"
-		if hum.Health <= 0 then
-			result = "skip"
-		elseif S.KnockedCheck and isKnocked(char) then
+		if hum.Health <= 0 or (S.KnockedCheck and isKnocked(char)) then
 			result = "skip"
 		elseif S.TeamCheck and plr.Team ~= nil and plr.Team == player.Team then
 			result = "block"
@@ -336,9 +261,7 @@ local function createTriggerbot(userOpts)
 		end
 		if inst:FindFirstAncestorOfClass("Accessory") then
 			local weld = inst:FindFirstChildWhichIsA("Weld")
-			if weld and weld.Part1 and weld.Part1.Name == "Head" then
-				return true
-			end
+			return weld ~= nil and weld.Part1 ~= nil and weld.Part1.Name == "Head"
 		end
 		return false
 	end
@@ -355,16 +278,15 @@ local function createTriggerbot(userOpts)
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.IgnoreWater = true
-	local exBuf = {}
-	local rayCount = 0
+	local exBuf, rayCount = {}, 0
 
+	-- casts a ray, looking through invisible parts and characters we skip
 	local function trace(origin, dir)
 		table.clear(exBuf)
-		local own = player.Character
-		if own then
-			exBuf[1] = own
+		if player.Character then
+			exBuf[1] = player.Character
 		end
-		for i = 1, 14 do
+		for _ = 1, 14 do
 			rayParams.FilterDescendantsInstances = exBuf
 			rayCount = rayCount + 1
 			local res = workspace:Raycast(origin, dir, rayParams)
@@ -373,10 +295,7 @@ local function createTriggerbot(userOpts)
 			end
 			local inst = res.Instance
 			local model = inst:FindFirstAncestorOfClass("Model")
-			local hum = nil
-			if model then
-				hum = model:FindFirstChildOfClass("Humanoid")
-			end
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
 			if hum then
 				local plr = Players:GetPlayerFromCharacter(model)
 				if plr ~= nil and plr ~= player and classify(plr, model, hum) == "skip" then
@@ -395,24 +314,18 @@ local function createTriggerbot(userOpts)
 
 	local function evalRay(origin, dir, myPos)
 		local res, model, plr, hum = trace(origin, dir)
-		if res == nil or plr == nil then
-			return false
-		end
-		if classify(plr, model, hum) ~= "ok" then
+		if res == nil or plr == nil or classify(plr, model, hum) ~= "ok" then
 			return false
 		end
 		local root = model:FindFirstChild("HumanoidRootPart")
-		local p = res.Position
-		if root then
-			p = root.Position
-		end
-		local d = (p - myPos).Magnitude
+		local d = ((root and root.Position or res.Position) - myPos).Magnitude
 		if d < S.MinDist or d > S.MaxDist then
 			return false
 		end
 		return partAllowed(res.Instance)
 	end
 
+	-- true when nothing solid is between origin and point (other than the character itself)
 	local function seen(origin, point, char)
 		local d = point - origin
 		local m = d.Magnitude
@@ -420,43 +333,32 @@ local function createTriggerbot(userOpts)
 			return true
 		end
 		local res = trace(origin, d.Unit * (m + 1.5))
-		if res == nil then
-			return true
-		end
-		return res.Instance:IsDescendantOf(char)
+		return res == nil or res.Instance:IsDescendantOf(char)
 	end
 
 	local function refPoint(cam)
 		local m = S.CrosshairMode
-		if m == "Center" or (m == "Auto" and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter) then
+		if m == "Center" or (m == "Auto" and UIS.MouseBehavior == Enum.MouseBehavior.LockCenter) then
 			local vs = cam.ViewportSize
 			return Vector2.new(vs.X / 2, vs.Y / 2)
 		end
-		return UserInputService:GetMouseLocation()
+		return UIS:GetMouseLocation()
 	end
 
 	local function originPos(cam)
 		local char = player.Character
-		local rootPart = nil
-		if char then
-			rootPart = char:FindFirstChild("HumanoidRootPart")
-		end
-		if rootPart then
-			return rootPart.Position
-		end
-		return cam.CFrame.Position
+		local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+		return rootPart and rootPart.Position or cam.CFrame.Position
 	end
 
-	local pingMs = 0
-	local pingAt = -10
+	local pingMs, pingAt = 0, -10
 	local function readPing(now)
 		if now - pingAt < 0.5 then
 			return
 		end
 		pingAt = now
 		pcall(function()
-			local item = game:GetService("Stats").Network.ServerStatsItem["Data Ping"]
-			pingMs = item:GetValue()
+			pingMs = game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
 	end
 
@@ -490,8 +392,7 @@ local function createTriggerbot(userOpts)
 		if c and c.char == char and c.hum.Parent == char and c.root.Parent == char then
 			return c
 		end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		local root = char:FindFirstChild("HumanoidRootPart")
+		local hum, root = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart")
 		if not hum or not root then
 			return nil
 		end
@@ -503,46 +404,35 @@ local function createTriggerbot(userOpts)
 		infoCache[plr] = nil
 	end)
 
+	-- players near the crosshair on screen, closest first
 	local candBuf = {}
 	local function buildCandidates(cam, ref, myPos, lead)
 		table.clear(candBuf)
 		local vs = cam.ViewportSize
 		local tanHalf = math.tan(math.rad(cam.FieldOfView) * 0.5)
-		local camPos = cam.CFrame.Position
-		local look = cam.CFrame.LookVector
-		local tol = S.HitboxPx
+		local camPos, look, tol = cam.CFrame.Position, cam.CFrame.LookVector, S.HitboxPx
 		local all = Players:GetPlayers()
 		for i = 1, #all do
 			local plr = all[i]
-			if plr ~= player then
-				local info = getInfo(plr)
-				if info and classify(plr, info.char, info.hum) == "ok" then
-					local rp = info.root.Position
-					local d = (rp - myPos).Magnitude
-					if d >= S.MinDist and d <= S.MaxDist then
-						local z = (rp - camPos):Dot(look)
-						if z > 0.5 then
-							local v = cam:WorldToViewportPoint(rp)
-							local studsPerPx = (2 * z * tanHalf) / vs.Y
-							local ahead = leadVector(info.root, lead)
-							local bound = (5 + ahead.Magnitude) / studsPerPx + tol * 2 + 12
-							local off = (Vector2.new(v.X, v.Y) - ref).Magnitude
-							if off <= bound then
-								candBuf[#candBuf + 1] = {
-									info = info,
-									off = off,
-									pad = tol * studsPerPx,
-									ahead = ahead,
-								}
-							end
-						end
+			local info = plr ~= player and getInfo(plr)
+			if info and classify(plr, info.char, info.hum) == "ok" then
+				local rp = info.root.Position
+				local d = (rp - myPos).Magnitude
+				local z = (rp - camPos):Dot(look)
+				if d >= S.MinDist and d <= S.MaxDist and z > 0.5 then
+					local v = cam:WorldToViewportPoint(rp)
+					local studsPerPx = (2 * z * tanHalf) / vs.Y
+					local ahead = leadVector(info.root, lead)
+					local bound = (5 + ahead.Magnitude) / studsPerPx + tol * 2 + 12
+					local off = (Vector2.new(v.X, v.Y) - ref).Magnitude
+					if off <= bound then
+						candBuf[#candBuf + 1] = { info = info, off = off, pad = tol * studsPerPx, ahead = ahead }
 					end
 				end
 			end
 		end
 		for i = 2, #candBuf do
-			local item = candBuf[i]
-			local j = i - 1
+			local item, j = candBuf[i], i - 1
 			while j >= 1 and candBuf[j].off > item.off do
 				candBuf[j + 1] = candBuf[j]
 				j = j - 1
@@ -552,28 +442,16 @@ local function createTriggerbot(userOpts)
 	end
 
 	local function boxConfirmed(origin, dir, part, t, cand)
-		local ahead = cand.ahead
-		local hs = part.Size * 0.5
-		local pcf = part.CFrame
-		local P = origin + dir * t
-		local lp = pcf:PointToObjectSpace(P - ahead)
-		local q = Vector3.new(
-			math.clamp(lp.X, -hs.X, hs.X),
-			math.clamp(lp.Y, -hs.Y, hs.Y),
-			math.clamp(lp.Z, -hs.Z, hs.Z)
-		)
+		local hs, pcf = part.Size * 0.5, part.CFrame
+		local lp = pcf:PointToObjectSpace(origin + dir * t - cand.ahead)
 		local pts = {
-			q,
+			Vector3.new(math.clamp(lp.X, -hs.X, hs.X), math.clamp(lp.Y, -hs.Y, hs.Y), math.clamp(lp.Z, -hs.Z, hs.Z)),
 			Vector3.new(0, 0, 0),
-			Vector3.new(hs.X * 0.7, 0, 0),
-			Vector3.new(-hs.X * 0.7, 0, 0),
-			Vector3.new(0, hs.Y * 0.7, 0),
-			Vector3.new(0, -hs.Y * 0.7, 0),
-			Vector3.new(0, 0, hs.Z * 0.7),
-			Vector3.new(0, 0, -hs.Z * 0.7),
+			Vector3.new(hs.X * 0.7, 0, 0), Vector3.new(-hs.X * 0.7, 0, 0),
+			Vector3.new(0, hs.Y * 0.7, 0), Vector3.new(0, -hs.Y * 0.7, 0),
+			Vector3.new(0, 0, hs.Z * 0.7), Vector3.new(0, 0, -hs.Z * 0.7),
 		}
-		local n = math.min(S.LosRays, #pts)
-		for i = 1, n do
+		for i = 1, math.min(S.LosRays, #pts) do
 			if seen(origin, pcf:PointToWorldSpace(pts[i]), cand.info.char) then
 				return true
 			end
@@ -582,29 +460,18 @@ local function createTriggerbot(userOpts)
 	end
 
 	local function boxStage(ray, cands, count)
-		local origin = ray.Origin
-		local dir = ray.Direction
-		local maxT = S.MaxDist + 100
+		local origin, dir, maxT = ray.Origin, ray.Direction, S.MaxDist + 100
 		for i = 1, count do
 			local cand = cands[i]
-			local char = cand.info.char
-			local pad = cand.pad
-			local grow = Vector3.new(pad, pad, pad)
-			local kids = char:GetChildren()
+			local grow = Vector3.new(cand.pad, cand.pad, cand.pad)
+			local kids = cand.info.char:GetChildren()
 			for k = 1, #kids do
 				local part = kids[k]
-				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-					local isHead = (part.Name == "Head")
-					local allowed = (S.HitPart == "Any") or ((S.HitPart == "Head") == isHead)
-					if allowed then
-						local cf = part.CFrame + cand.ahead
-						local half = part.Size * 0.5 + grow
-						local t = rayBox(origin, dir, cf, half)
-						if t ~= nil and t <= maxT then
-							if boxConfirmed(origin, dir, part, t, cand) then
-								return true
-							end
-						end
+				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart"
+					and (S.HitPart == "Any" or ((S.HitPart == "Head") == (part.Name == "Head"))) then
+					local t = rayBox(origin, dir, part.CFrame + cand.ahead, part.Size * 0.5 + grow)
+					if t ~= nil and t <= maxT and boxConfirmed(origin, dir, part, t, cand) then
+						return true
 					end
 				end
 			end
@@ -617,14 +484,10 @@ local function createTriggerbot(userOpts)
 		if tol <= 0 or S.Rings <= 0 then
 			return false
 		end
-		local range = S.MaxDist + 100
-		local rays = S.RingRays
+		local range, rays = S.MaxDist + 100, S.RingRays
 		for r = 1, S.Rings do
 			local rad = tol * r / S.Rings
-			local turn = 0
-			if r % 2 == 0 then
-				turn = math.pi / rays
-			end
+			local turn = (r % 2 == 0) and (math.pi / rays) or 0
 			for a = 0, rays - 1 do
 				local ang = (a / rays) * 2 * math.pi + turn
 				local ray = cam:ViewportPointToRay(ref.X + math.cos(ang) * rad, ref.Y + math.sin(ang) * rad)
@@ -638,47 +501,33 @@ local function createTriggerbot(userOpts)
 
 	local function detect(now)
 		local cam = workspace.CurrentCamera
-		det.hit = false
-		det.stage = nil
-		det.rays = 0
-		det.candidates = 0
+		det.hit, det.stage, det.rays, det.candidates = false, nil, 0, 0
 		if not cam then
 			return
 		end
 		table.clear(clsCache)
 		rayCount = 0
 		readPing(now)
-
-		local ref = refPoint(cam)
-		local myPos = originPos(cam)
-		local lead = leadSeconds()
-
-		buildCandidates(cam, ref, myPos, lead)
+		local ref, myPos = refPoint(cam), originPos(cam)
+		buildCandidates(cam, ref, myPos, leadSeconds())
 		det.candidates = #candBuf
 		if #candBuf == 0 then
 			return
 		end
-
 		local ray = cam:ViewportPointToRay(ref.X, ref.Y)
-		local range = S.MaxDist + 100
-
-		if evalRay(ray.Origin, ray.Direction * range, myPos) then
-			det.hit = true
-			det.stage = "center"
+		if evalRay(ray.Origin, ray.Direction * (S.MaxDist + 100), myPos) then
+			det.hit, det.stage = true, "center"
 		elseif boxStage(ray, candBuf, math.min(#candBuf, S.MaxCandidates)) then
-			det.hit = true
-			det.stage = "box"
+			det.hit, det.stage = true, "box"
 		elseif ringStage(cam, ref, myPos) then
-			det.hit = true
-			det.stage = "ring"
+			det.hit, det.stage = true, "ring"
 		end
 		det.rays = rayCount
 	end
 
 	local function rollDelay()
 		if S.RandomDelay then
-			local lo = math.min(S.RandMin, S.RandMax)
-			local hi = math.max(S.RandMin, S.RandMax)
+			local lo, hi = math.min(S.RandMin, S.RandMax), math.max(S.RandMin, S.RandMax)
 			return lo + math.random() * (hi - lo)
 		end
 		return S.DelayMs
@@ -695,17 +544,8 @@ local function createTriggerbot(userOpts)
 		local near = hit or (now - lastHit) * 1000 <= S.GraceMs
 
 		if firing then
-			local done = false
 			local held = (now - fireStart) * 1000
-			if S.ReleaseMs > 0 then
-				if held >= S.ReleaseMs then
-					done = true
-				end
-			else
-				if not near then
-					done = true
-				end
-			end
+			local done = (S.ReleaseMs > 0 and held >= S.ReleaseMs) or (S.ReleaseMs <= 0 and not near)
 			if firingMethod == "Tool" and (firingTool == nil or firingTool.Parent ~= player.Character) then
 				done = true
 			end
@@ -731,40 +571,27 @@ local function createTriggerbot(userOpts)
 		if not hit and waitStart == nil then
 			return
 		end
-
 		if waitStart == nil then
 			waitStart = now
 			curDelay = rollDelay()
 		end
-		local need = S.DelayMs
-		if S.RandomDelay then
-			need = curDelay
+		local need = S.RandomDelay and curDelay or S.DelayMs
+		if (now - waitStart) * 1000 >= need and (now - lastShot) * 1000 >= S.CooldownMs and pressFire() then
+			firing, fireStart, lastShot, waitStart = true, now, now, nil
+			notify()
 		end
-		if (now - waitStart) * 1000 >= need and (now - lastShot) * 1000 >= S.CooldownMs then
-			if pressFire() then
-				firing = true
-				fireStart = now
-				lastShot = now
-				waitStart = nil
-				notify()
-			end
-		end
-	end
-
-	local function renderStep()
-		if not running or not armed then
-			return
-		end
-		local now = os.clock()
-		detect(now)
-		tick(now)
 	end
 
 	pcall(function()
 		RunService:UnbindFromRenderStep(STEP_NAME)
 	end)
-	RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 2, renderStep)
-
+	RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 2, function()
+		if running and armed then
+			local now = os.clock()
+			detect(now)
+			tick(now)
+		end
+	end)
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
 		tick(os.clock())
 	end)
@@ -776,28 +603,20 @@ local function createTriggerbot(userOpts)
 		return input.UserInputType == bind
 	end
 
-	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, processed)
-		if not running or not S.Enabled or S.Mode == "Always" then
-			return
-		end
-		if not matches(input, S.Key) then
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input, processed)
+		if not running or not S.Enabled or S.Mode == "Always" or not matches(input, S.Key) then
 			return
 		end
 		if S.Key == Enum.UserInputType.MouseButton1 and os.clock() < mouseIgnoreUntil then
 			return
 		end
-		local isMouseBind = S.Key.EnumType ~= Enum.KeyCode
-		if processed and not isMouseBind then
+		if processed and S.Key.EnumType == Enum.KeyCode then
 			return
 		end
-		if S.Mode == "Hold" then
-			setArmed(true)
-		else
-			setArmed(not armed)
-		end
+		setArmed(S.Mode == "Hold" or not armed)
 	end)
 
-	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
 		if running and S.Mode == "Hold" and matches(input, S.Key) then
 			if S.Key == Enum.UserInputType.MouseButton1 and os.clock() < mouseIgnoreUntil then
 				return
@@ -813,10 +632,7 @@ local function createTriggerbot(userOpts)
 			return false
 		end
 		if name == "Key" then
-			if typeof(value) ~= "EnumItem" then
-				return false
-			end
-			if value.EnumType ~= Enum.KeyCode and value.EnumType ~= Enum.UserInputType then
+			if typeof(value) ~= "EnumItem" or (value.EnumType ~= Enum.KeyCode and value.EnumType ~= Enum.UserInputType) then
 				return false
 			end
 			S.Key = value
@@ -824,9 +640,8 @@ local function createTriggerbot(userOpts)
 			return true
 		end
 		if ENUMS[name] then
-			local list = ENUMS[name]
-			for i = 1, #list do
-				if list[i] == value then
+			for _, opt in ipairs(ENUMS[name]) do
+				if opt == value then
 					S[name] = value
 					if name == "Mode" then
 						refreshArmed()
@@ -846,10 +661,7 @@ local function createTriggerbot(userOpts)
 			end
 			return true
 		end
-		if RANGES[name] then
-			if type(value) ~= "number" then
-				return false
-			end
+		if RANGES[name] and type(value) == "number" then
 			S[name] = math.clamp(value, RANGES[name][1], RANGES[name][2])
 			return true
 		end
@@ -891,9 +703,7 @@ local function createTriggerbot(userOpts)
 			return
 		end
 		stopFiring()
-		running = false
-		armed = false
-		S.Enabled = false
+		running, armed, S.Enabled = false, false, false
 		pcall(function()
 			RunService:UnbindFromRenderStep(STEP_NAME)
 		end)
@@ -902,8 +712,7 @@ local function createTriggerbot(userOpts)
 				conns[i]:Disconnect()
 			end)
 		end
-		conns = {}
-		stateCbs = {}
+		conns, stateCbs = {}, {}
 		notify()
 	end
 
@@ -913,7 +722,6 @@ local function createTriggerbot(userOpts)
 		end
 	end
 	refreshArmed()
-
 	return api
 end
 
@@ -932,7 +740,8 @@ local function sl(key, name, step, fmt)
 	return { key = key, name = name, step = step, fmt = fmt, min = RANGES[key][1], max = RANGES[key][2] }
 end
 
--- switch = the setting the square turns on / off. key = shows the key box. panel = what the panel under the row holds.
+-- switch = the setting the square turns on / off, key = shows the key box, show = shows a setting's value,
+-- panel = what the row's pop-out holds
 local SECTIONS = {
 	{ title = "triggerbot", rows = {
 		{ id = "trigger", title = "Triggerbot", switch = "Enabled", key = true, panel = "trigger" },
@@ -943,9 +752,9 @@ local SECTIONS = {
 			sliders = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } } },
 	} },
 	{ title = "options", rows = {
-		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { { key = "FireMethod" } } } },
-		{ id = "part", title = "Hit Part", show = "HitPart", panel = { chips = { { key = "HitPart" } } } },
-		{ id = "cross", title = "Crosshair", show = "CrosshairMode", panel = { chips = { { key = "CrosshairMode" } } } },
+		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { "FireMethod" } } },
+		{ id = "part", title = "Hit Part", show = "HitPart", panel = { chips = { "HitPart" } } },
+		{ id = "cross", title = "Crosshair", show = "CrosshairMode", panel = { chips = { "CrosshairMode" } } },
 	} },
 	{ title = "checks", rows = {
 		{ id = "team", title = "Team Check", switch = "TeamCheck" },
@@ -961,30 +770,34 @@ local SECTIONS = {
 		{ id = "dist", title = "Distance", panel = {
 			sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } } },
 		{ id = "detect", title = "Detection", panel = {
-			sliders = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"), sl("RingRays", "Ring Rays", 1, "%d"),
-				sl("LosRays", "Line Rays", 1, "%d"), sl("MaxCandidates", "Targets", 1, "%d") } } },
+			sliders = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"),
+				sl("RingRays", "Ring Rays", 1, "%d"), sl("LosRays", "Line Rays", 1, "%d"),
+				sl("MaxCandidates", "Targets", 1, "%d") } } },
 	} },
 }
 
 function Trigger.build(container, ctx)
-	local T = ctx.Theme
-	local mk = ctx.Make
+	local T, mk = ctx.Theme, ctx.Make
 	local TweenService = game:GetService("TweenService")
-	local UserInputService = game:GetService("UserInputService")
+	local UIS = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
 	local GuiService = game:GetService("GuiService")
 	local CollectionService = game:GetService("CollectionService")
 	local TextService = game:GetService("TextService")
 
-	local ROW_H = 20
+	local ROW_H, PANEL_W = 20, 170
+	local WHITE = Color3.fromRGB(255, 255, 255)
 	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	local RESIZE = TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 	local OPEN = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 	local CLOSE = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 
-	local running = true
-	local conns = {}
-	local listening = nil   -- the key box that waits for a key
-	local showInList = {}   -- [row id] = bool, visual only for now
+	local running, conns = true, {}
+	local listening = nil    -- the key box that waits for a key
+	local dragSlider = nil   -- set while a slider is being dragged
+	local panel, drop = nil, nil   -- the open pop-out and the open drop-down list: { outer, inner, anchor, w, id }
+	local showInList = {}    -- [row id] = bool, visual only for now
+	local valueLabels = {}   -- [setting key] = the value label on a row
 
 	-- a second copy from an older run is stopped first
 	local okEnv, env = pcall(getgenv)
@@ -1007,10 +820,14 @@ function Trigger.build(container, ctx)
 
 	local function text(parent, str, pos, size, font, ts, color, align)
 		return mk("TextLabel", {
-			BackgroundTransparency = 1, BorderSizePixel = 0, Position = pos, Size = size, Font = font,
-			Text = str, TextSize = ts, TextColor3 = color, TextXAlignment = align or Enum.TextXAlignment.Left,
+			BackgroundTransparency = 1, BorderSizePixel = 0, Position = pos, Size = size, Font = font, Text = str,
+			TextSize = ts, TextColor3 = color, TextXAlignment = align or Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 		}, parent)
+	end
+
+	local function stroke(parent, color)
+		return mk("UIStroke", { Color = color or T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, parent)
 	end
 
 	-- the same point as AbsolutePosition uses (the Hub's ScreenGui does not ignore the top bar)
@@ -1018,17 +835,14 @@ function Trigger.build(container, ctx)
 		if input.UserInputType == Enum.UserInputType.Touch then
 			return Vector2.new(input.Position.X, input.Position.Y)
 		end
-		return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		return UIS:GetMouseLocation() - GuiService:GetGuiInset()
 	end
 
-	local function insideRect(obj, p)
+	local function inRect(obj, p)
 		local a, s = obj.AbsolutePosition, obj.AbsoluteSize
 		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
 	end
 
-	---------------------------------------------------------------------
-	-- the list
-	---------------------------------------------------------------------
 	local list = mk("ScrollingFrame", {
 		Name = "TriggerList", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 		ScrollBarThickness = 3, ScrollBarImageColor3 = T.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -1039,109 +853,235 @@ function Trigger.build(container, ctx)
 	mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, list)
 	mk("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 2) }, list)
 
-	---------------------------------------------------------------------
-	-- the panel that opens UNDER a row, inside the list: outer (ClipsDescendants, fades, is resized to
-	-- match) holds inner (AutomaticSize Y). Whatever grows or shrinks inner (a dropdown opening, a slider
-	-- added) is picked up by the watcher below and the outer box smoothly resizes to match every time.
-	---------------------------------------------------------------------
-	local openPanel = nil   -- { outer, inner, anchor, id }
-	local valueLabels = {}  -- [setting key] = the label on a row that shows its current value
-	local PANEL_W = 170
-
-	-- the Hub draws its panels with IgnoreGuiInset off, so AbsolutePosition already matches the mouse here
 	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
 
-	-- keeps the panel glued under its anchor (the keybind box when the row has one, else the row itself),
-	-- right-aligned to the anchor's right edge, on screen, every frame
-	local function placePanel(p)
-		local a = p.anchor.AbsolutePosition
-		local sz = p.anchor.AbsoluteSize
-		local vp = screenGui.AbsoluteSize
-		local w = PANEL_W
-		local x = math.clamp(a.X + sz.X - w, 4, math.max(4, vp.X - w - 4))
-		local y = a.Y + sz.Y + 4
-		p.outer.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
+	-- false when the object or a parent up to the gui is hidden (page switched away)
+	local function isShown(o)
+		while o and o ~= screenGui do
+			if o:IsA("GuiObject") and not o.Visible then
+				return false
+			end
+			o = o.Parent
+		end
+		return o ~= nil
 	end
 
+	---------------------------------------------------------------------
+	-- FLOATS: the pop-out of a row and the pop-out of a drop-down are the same kind of thing: a box that fades
+	-- in just under its anchor (right edges level), follows it every frame, and smoothly resizes to fit its
+	-- content. A drop-down opens its OWN float, so the row's pop-out never changes size.
+	---------------------------------------------------------------------
+	local function newFloat(anchor, w, z, pad, gap)
+		local outer = mk("CanvasGroup", {
+			Name = "Float", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
+			Size = UDim2.fromOffset(w, 0), GroupTransparency = 1, ZIndex = z, Active = true,
+		}, screenGui)
+		CollectionService:AddTag(outer, ctx.NoDragTag)
+		stroke(outer)
+		local inner = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, outer)
+		mk("UIPadding", {
+			PaddingLeft = UDim.new(0, pad), PaddingRight = UDim.new(0, pad), PaddingTop = UDim.new(0, pad), PaddingBottom = UDim.new(0, pad),
+		}, inner)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap) }, inner)
+		return { outer = outer, inner = inner, anchor = anchor, w = w }
+	end
+
+	local function placeFloat(f)
+		local a, sz, vp = f.anchor.AbsolutePosition, f.anchor.AbsoluteSize, screenGui.AbsoluteSize
+		local x = math.clamp(a.X + sz.X - f.w, 4, math.max(4, vp.X - f.w - 4))
+		f.outer.Position = UDim2.fromOffset(math.floor(x), math.floor(a.Y + sz.Y + 4))
+	end
+
+	local function showFloat(f)
+		placeFloat(f)
+		tw(f.outer, OPEN, { GroupTransparency = 0 })
+	end
+
+	local function killFloat(f)
+		tw(f.outer, CLOSE, { Size = UDim2.fromOffset(f.w, 0), GroupTransparency = 1 })
+		task.delay(CLOSE.Time + 0.03, function()
+			pcall(function()
+				f.outer:Destroy()
+			end)
+		end)
+	end
+
+	local function closeDrop()
+		if drop then
+			local f = drop
+			drop = nil
+			if f.onClose then
+				f.onClose()
+			end
+			killFloat(f)
+		end
+	end
+
+	local function closePanel()
+		closeDrop()
+		if panel then
+			local f = panel
+			panel = nil
+			killFloat(f)
+		end
+	end
+
+	-- keeps one open float glued to its anchor and sized to its content; false when it has to close
+	local function stepFloat(f)
+		if not isShown(f.anchor) then
+			return false
+		end
+		placeFloat(f)
+		local want = f.inner.AbsoluteSize.Y
+		if math.abs(f.outer.Size.Y.Offset - want) > 0.5 then
+			tw(f.outer, RESIZE, { Size = UDim2.fromOffset(f.w, want) })
+		end
+		return true
+	end
+
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if drop and not stepFloat(drop) then
+			closeDrop()
+		end
+		if panel and not stepFloat(panel) then
+			closePanel()
+		end
+	end)
+
+	-- a click outside the drop-down closes only it; a click outside everything closes both. Escape: drop-down first.
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
+		if not running or not (panel or drop) then
+			return
+		end
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch then
+			local p = pressPoint(input)
+			local inDrop = drop ~= nil and (inRect(drop.outer, p) or inRect(drop.anchor, p))
+			local inPanel = panel ~= nil and (inRect(panel.outer, p) or inRect(panel.anchor, p))
+			if drop and not inDrop then
+				closeDrop()
+			end
+			if panel and not inPanel and not inDrop then
+				closePanel()
+			end
+		elseif t == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape and not listening then
+			if drop then
+				closeDrop()
+			else
+				closePanel()
+			end
+		end
+	end)
+
+	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
+		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			dragSlider(input.Position.X)
+		end
+	end)
+	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragSlider = nil
+		end
+	end)
+
+	---------------------------------------------------------------------
+	-- small controls
+	---------------------------------------------------------------------
 	local function refreshValues()
 		for key, lbl in pairs(valueLabels) do
 			lbl.Text = "[" .. tostring(api:Get(key)) .. "]"
 		end
 	end
 
-	local function closePanelNow()
-		if not openPanel then
-			return
+	-- the little gradient square: lit = on. onChange(on) is called when it is clicked.
+	local function makeSquare(parent, props, startOn, onChange)
+		props.AutoButtonColor, props.Text, props.Size = false, "", UDim2.fromOffset(12, 12)
+		props.BackgroundColor3, props.BorderSizePixel = T.FACE_BOTTOM, 0
+		local box = mk("TextButton", props, parent)
+		local line = stroke(box)
+		local fill = mk("Frame", {
+			Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
+			ZIndex = (props.ZIndex or 1) + 1,
+		}, box)
+		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
+		local on = startOn
+		local function paint(instant)
+			local f, l = on and 0 or 1, on and T.OUTLINE or T.INNER_LINE
+			if instant then
+				fill.BackgroundTransparency, line.Color = f, l
+			else
+				tw(fill, FAST, { BackgroundTransparency = f })
+				tw(line, FAST, { Color = l })
+			end
 		end
-		local p = openPanel
-		openPanel = nil
-		tw(p.outer, CLOSE, { Size = UDim2.fromOffset(PANEL_W, 0), GroupTransparency = 1 })
-		task.delay(CLOSE.Time + 0.03, function()
-			if p.outer then
-				pcall(function()
-					p.outer:Destroy()
-				end)
+		paint(true)
+		box.MouseEnter:Connect(function()
+			if not on then
+				tw(line, FAST, { Color = T.OUTLINE })
 			end
 		end)
+		box.MouseLeave:Connect(function()
+			paint(false)
+		end)
+		box.Activated:Connect(function()
+			on = not on
+			paint(false)
+			onChange(on)
+		end)
+		return box
 	end
 
-	-- a small filled triangle (the drop-down caret), built from 1px rows
-	local function makeCaret(parent, open)
+	-- a small filled triangle (the drop-down caret), built from 1px rows. Returns paint(up, color).
+	local function makeCaret(parent)
 		local holder = mk("Frame", {
 			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.fromOffset(8, 6),
 			BackgroundTransparency = 1, BorderSizePixel = 0,
 		}, parent)
 		local bits = {}
 		for i = 0, 2 do
-			local len = 7 - i * 2
-			local f = mk("Frame", { Position = UDim2.fromOffset(i, i), Size = UDim2.fromOffset(len, 1), BackgroundColor3 = T.TEXT_IDLE, BorderSizePixel = 0 }, holder)
-			bits[#bits + 1] = f
+			bits[#bits + 1] = mk("Frame", {
+				Position = UDim2.fromOffset(i, i), Size = UDim2.fromOffset(7 - i * 2, 1), BackgroundColor3 = T.TEXT_IDLE, BorderSizePixel = 0,
+			}, holder)
 		end
-		local function paint(up, color)
+		return function(up, color)
 			holder.Rotation = up and 180 or 0
 			for i = 1, #bits do
 				bits[i].BackgroundColor3 = color
 			end
 		end
-		paint(open, T.TEXT_IDLE)
-		return paint
 	end
 
-	-- an option, one under the other; the chosen one is lit (used for Fire Method / Hit Part / Crosshair)
-	local function addChips(parent, order, def)
-		local options = ENUMS[def.key]
+	-- options one under the other; the chosen one is lit (Fire Method / Hit Part / Crosshair)
+	local function addChips(parent, order, key)
+		local options = ENUMS[key]
 		local holder = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, #options * 22 - 2), BackgroundTransparency = 1 }, parent)
 		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, holder)
 		local btns = {}
 		local function paint()
-			local now = api:Get(def.key)
 			for i = 1, #options do
-				local on = (options[i] == now)
+				local on = options[i] == api:Get(key)
 				btns[i].face.BackgroundTransparency = on and 0 or 1
 				btns[i].line.Transparency = on and 0 or 1
 				btns[i].btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
 			end
 		end
 		for i = 1, #options do
-			local face = mk("Frame", {
-				LayoutOrder = i, Size = UDim2.new(1, 0, 0, 20), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
-			}, holder)
+			local face = mk("Frame", { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 20), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, holder)
 			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.FACE_TOP, T.FACE_BOTTOM) }, face)
-			local line = mk("UIStroke", { Color = T.OUTLINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, face)
 			local btn = mk("TextButton", {
 				Text = options[i], BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false,
 				Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left,
 			}, face)
 			mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, btn)
-			btns[i] = { face = face, line = line, btn = btn }
+			btns[i] = { face = face, line = stroke(face, T.OUTLINE), btn = btn }
 			btn.MouseEnter:Connect(function()
-				if api:Get(def.key) ~= options[i] then
+				if api:Get(key) ~= options[i] then
 					btn.TextColor3 = T.TEXT_HOVER
 				end
 			end)
 			btn.MouseLeave:Connect(paint)
 			btn.Activated:Connect(function()
-				api:Set(def.key, options[i])
+				api:Set(key, options[i])
 				paint()
 				refreshValues()
 			end)
@@ -1181,40 +1121,18 @@ function Trigger.build(container, ctx)
 		refresh()
 	end
 
-	-- "show in list" row: a tiny gradient square (does nothing yet) + the label
+	-- "show in list": a tiny gradient square that does nothing yet (for later)
 	local function addShowInList(parent, order, rowId)
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
 		text(row, "show in list", UDim2.fromOffset(0, 0), UDim2.new(1, -30, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
-		local box = mk("TextButton", {
-			AutoButtonColor = false, Text = "", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(12, 12), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0,
-		}, row)
-		local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
-		local fill = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2 }, box)
-		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
-		local on = showInList[rowId] or false
-		local function paint()
-			tw(fill, FAST, { BackgroundTransparency = on and 0 or 1 })
-			tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
-		end
-		paint()
-		box.MouseEnter:Connect(function()
-			if not on then
-				tw(line, FAST, { Color = T.OUTLINE })
-			end
-		end)
-		box.MouseLeave:Connect(function()
-			tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
-		end)
-		box.Activated:Connect(function()
-			on = not on
-			showInList[rowId] = on
-			paint()
-		end)
+		makeSquare(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0) }, showInList[rowId] or false,
+			function(on)
+				showInList[rowId] = on
+			end)
 	end
 
-	-- the mode row: a real drop-down (hold / toggle / always). Opening it adds a vertical list right under
-	-- it (inside the same panel), so the panel's own resize watcher grows the whole box to fit.
+	-- the mode row: a box showing the current mode. Clicking it opens the choices in their OWN pop-out under
+	-- the box (same width as the box), so the pop-out this row lives in never grows.
 	local function addModeDropdown(parent, order)
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
 		text(row, "mode", UDim2.fromOffset(0, 0), UDim2.new(0.5, 0, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
@@ -1222,169 +1140,87 @@ function Trigger.build(container, ctx)
 			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(100, 20),
 			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0,
 		}, row)
-		local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
-		local valLbl = text(box, string.lower(api:Get("Mode")), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0),
-			Enum.Font.Gotham, 12, T.TEXT_HOVER)
-		local setCaret = makeCaret(box, false)
+		stroke(box)
+		local valLbl = text(box, string.lower(api:Get("Mode")), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, T.TEXT_HOVER)
+		local setCaret = makeCaret(box)
+		setCaret(false, T.TEXT_IDLE)
 		local click = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, box)
 
-		local BOX_W = 100
-		local list2Order = order + 1
-		-- its own row, just wide enough to hold a BOX_W list right-aligned under the mode box
-		local list2Row = mk("Frame", { LayoutOrder = list2Order, Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, parent)
-		local list2 = mk("Frame", {
-			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(BOX_W, 0),
-			BackgroundTransparency = 1, ClipsDescendants = true,
-		}, list2Row)
-		local open = false
-		local btns = {}
-		local function paintOptions()
-			local now = api:Get("Mode")
-			for i = 1, #ENUMS.Mode do
-				local on = (ENUMS.Mode[i] == now)
-				btns[i].face.BackgroundTransparency = on and 0.85 or 1
-				btns[i].btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
-			end
-		end
-		for i, opt in ipairs(ENUMS.Mode) do
-			local f = mk("Frame", {
-				Position = UDim2.fromOffset(0, (i - 1) * 20), Size = UDim2.new(1, 0, 0, 20),
-				BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 1, BorderSizePixel = 0,
-			}, list2)
-			local btn = mk("TextButton", {
-				Text = string.lower(opt), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false,
-				Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2,
-			}, f)
-			mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, btn)
-			btns[i] = { face = f, btn = btn }
-			btn.MouseEnter:Connect(function()
-				tw(f, FAST, { BackgroundTransparency = 0.85 })
-				if api:Get("Mode") ~= opt then
-					btn.TextColor3 = T.TEXT_HOVER
-				end
-			end)
-			btn.MouseLeave:Connect(function()
-				tw(f, FAST, { BackgroundTransparency = (api:Get("Mode") == opt) and 0.85 or 1 })
-				if api:Get("Mode") ~= opt then
-					btn.TextColor3 = T.TEXT_IDLE
-				end
-			end)
-			btn.Activated:Connect(function()
-				api:Set("Mode", opt)
-				valLbl.Text = string.lower(opt)
-				paintOptions()
-				open = false
-				setCaret(false, T.TEXT_IDLE)
-				tw(list2, RESIZE, { Size = UDim2.fromOffset(BOX_W, 0) })
-			end)
-		end
-		paintOptions()
 		click.Activated:Connect(function()
-			open = not open
-			setCaret(open, T.TEXT_HOVER)
-			tw(list2, RESIZE, { Size = UDim2.fromOffset(BOX_W, open and (#ENUMS.Mode * 20) or 0) })
-		end)
-		list2:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-			list2Row.Size = UDim2.new(1, 0, 0, list2.AbsoluteSize.Y)
+			if drop and drop.anchor == box then
+				closeDrop()
+				return
+			end
+			closeDrop()
+			local f = newFloat(box, box.AbsoluteSize.X, 90, 3, 0)
+			f.onClose = function()
+				setCaret(false, T.TEXT_IDLE)
+			end
+			drop = f
+			setCaret(true, T.TEXT_HOVER)
+			for i, opt in ipairs(ENUMS.Mode) do
+				local chosen = api:Get("Mode") == opt
+				local b = mk("TextButton", {
+					LayoutOrder = i, Text = string.lower(opt), AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 20),
+					BackgroundColor3 = WHITE, BackgroundTransparency = chosen and 0.85 or 1, BorderSizePixel = 0,
+					Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = chosen and T.TEXT_ACTIVE or T.TEXT_IDLE,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, f.inner)
+				mk("UIPadding", { PaddingLeft = UDim.new(0, 5) }, b)
+				b.MouseEnter:Connect(function()
+					tw(b, FAST, { BackgroundTransparency = 0.85 })
+					if not chosen then
+						b.TextColor3 = T.TEXT_HOVER
+					end
+				end)
+				b.MouseLeave:Connect(function()
+					tw(b, FAST, { BackgroundTransparency = chosen and 0.85 or 1 })
+					if not chosen then
+						b.TextColor3 = T.TEXT_IDLE
+					end
+				end)
+				b.Activated:Connect(function()
+					api:Set("Mode", opt)
+					valLbl.Text = string.lower(opt)
+					closeDrop()
+				end)
+			end
+			showFloat(f)
 		end)
 	end
 
-	-- builds the content of one row's panel into `inner`
+	-- builds the content of one row's pop-out
 	local function fillPanel(inner, row)
 		if row.panel == "trigger" then
 			addShowInList(inner, 1, row.id)
 			addModeDropdown(inner, 2)
 		elseif row.panel.chips then
-			for i, c in ipairs(row.panel.chips) do
-				addChips(inner, i, c)
+			for i, key in ipairs(row.panel.chips) do
+				addChips(inner, i, key)
 			end
-		elseif row.panel.sliders then
-			for i, sspec in ipairs(row.panel.sliders) do
-				addSlider(inner, i, sspec)
+		else
+			for i, spec in ipairs(row.panel.sliders) do
+				addSlider(inner, i, spec)
 			end
 		end
 	end
 
-	-- builds a fresh floating panel just under `anchor` (the row's frame)
 	local function toggleRowPanel(anchor, row)
-		if openPanel and openPanel.id == row.id then
-			closePanelNow()
+		if panel and panel.id == row.id then
+			closePanel()
 			return
 		end
-		closePanelNow()
-
-		local outer = mk("CanvasGroup", {
-			Name = "Panel", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
-			Size = UDim2.fromOffset(PANEL_W, 0), GroupTransparency = 1, ZIndex = 80, Active = true,
-		}, screenGui)
-		CollectionService:AddTag(outer, ctx.NoDragTag)
-		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, outer)
-		local inner = mk("Frame", {
-			Name = "Inner", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-		}, outer)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, inner)
-		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, inner)
-
-		fillPanel(inner, row)
-		openPanel = { outer = outer, inner = inner, anchor = anchor, id = row.id }
-		placePanel(openPanel)
-		local target = inner.AbsoluteSize.Y
-		outer.Size = UDim2.fromOffset(PANEL_W, 0)
-		tw(outer, OPEN, { Size = UDim2.fromOffset(PANEL_W, target), GroupTransparency = 0 })
+		closePanel()
+		local f = newFloat(anchor, PANEL_W, 80, 8, 8)
+		f.id = row.id
+		panel = f
+		fillPanel(f.inner, row)
+		showFloat(f)
 	end
-
-	-- clicking anywhere outside the open row's wrap closes it; so does Escape and hiding this page
-	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
-		if not running or not openPanel then
-			return
-		end
-		local t = input.UserInputType
-		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch then
-			local p = pressPoint(input)
-			if not insideRect(openPanel.outer, p) and not insideRect(openPanel.anchor, p) then
-				closePanelNow()
-			end
-		elseif t == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape and not listening then
-			closePanelNow()
-		end
-	end)
-	conns[#conns + 1] = game:GetService("RunService").RenderStepped:Connect(function()
-		if openPanel and not list.Visible then
-			closePanelNow()
-		end
-	end)
-
-	local dragSlider = nil
-	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
-		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			dragSlider(input.Position.X)
-		end
-	end)
-	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragSlider = nil
-		end
-	end)
-
-	-- the open panel's box smoothly resizes to match `inner` whenever its content changes height
-	-- (the mode list opening / closing, or anything else added to it later)
-	conns[#conns + 1] = game:GetService("RunService").Heartbeat:Connect(function()
-		if openPanel then
-			if not openPanel.anchor.Visible or not openPanel.anchor:IsDescendantOf(game) then
-				closePanelNow()
-				return
-			end
-			placePanel(openPanel)
-			local want = openPanel.inner.AbsoluteSize.Y
-			if math.abs(openPanel.outer.Size.Y.Offset - want) > 0.5 and openPanel.outer.GroupTransparency < 0.5 then
-				tw(openPanel.outer, RESIZE, { Size = UDim2.fromOffset(PANEL_W, want) })
-			end
-		end
-	end)
 
 	---------------------------------------------------------------------
-	-- key box: "[None]" until set, narrows to "[...]" while you pick a key, then smoothly widens to fit
-	-- whatever it ends up showing. Click it, then press a key (Escape / Backspace clears it, Mouse 2 / 3 work too).
+	-- key box: "[None]" until set, narrows to "[...]" while you pick a key, then smoothly widens to fit whatever
+	-- it ends up showing. Click it, then press a key (Escape / Backspace clears it, Mouse 2 / 3 work too).
 	---------------------------------------------------------------------
 	local function keyText()
 		local k = api:Get("Key")
@@ -1397,15 +1233,23 @@ function Trigger.build(container, ctx)
 		return "[" .. string.gsub(k.Name, "Button", "") .. "]"
 	end
 
+	local function keyColor()
+		return api:Get("Key") == Enum.KeyCode.Unknown and T.TEXT_IDLE or T.TEXT_HOVER
+	end
+
 	local function keyWidth(str)
 		local ok, size = pcall(function()
 			return TextService:GetTextSize(str, 12, Enum.Font.Gotham, Vector2.new(1000, 100))
 		end)
-		local w = (ok and size.X or (#str * 7)) + 10
-		return math.max(30, math.ceil(w))
+		return math.max(30, math.ceil((ok and size.X or (#str * 7)) + 10))
 	end
 
-	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
+	local function fitKey(btn, str)
+		btn.Text = str
+		tw(btn, FAST, { Size = UDim2.fromOffset(keyWidth(str), ROW_H) })
+	end
+
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
 		if not running or not listening then
 			return
 		end
@@ -1426,10 +1270,8 @@ function Trigger.build(container, ctx)
 		local btn = listening
 		listening = nil
 		api:Set("Key", value)
-		local txt = keyText()
-		btn.Text = txt
-		btn.TextColor3 = (value == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER
-		tw(btn, FAST, { Size = UDim2.fromOffset(keyWidth(txt), ROW_H) })
+		btn.TextColor3 = keyColor()
+		fitKey(btn, keyText())
 	end)
 
 	---------------------------------------------------------------------
@@ -1437,15 +1279,16 @@ function Trigger.build(container, ctx)
 	---------------------------------------------------------------------
 	local function buildRow(parent, order, row)
 		local r = mk("Frame", { Name = row.id, LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
-		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1), ZIndex = 1 }, r)
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1) }, r)
 		local labelX = row.switch and 20 or 0
 		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		nameLbl.ZIndex = 2
 
-		local keyAnchor = r   -- the keybind box / value hint sets this below, once it is created
+		local anchor = r   -- the key box / value label replaces this below
+		local on = row.switch and api:Get(row.switch) and true or false
 		local function openThis()
 			if row.panel then
-				toggleRowPanel(keyAnchor, row)
+				toggleRowPanel(anchor, row)
 			end
 		end
 		hit.MouseButton2Click:Connect(openThis)
@@ -1453,48 +1296,24 @@ function Trigger.build(container, ctx)
 			hit.MouseButton1Click:Connect(openThis)
 		end
 
-		local on = row.switch and api:Get(row.switch) and true or false
 		if row.switch then
-			local box = mk("TextButton", {
-				AutoButtonColor = false, Text = "", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
-				Size = UDim2.fromOffset(12, 12), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 2,
-			}, r)
-			local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
-			local fill = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3 }, box)
-			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
-			local function paint()
-				tw(fill, FAST, { BackgroundTransparency = on and 0 or 1 })
-				tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
-				tw(nameLbl, FAST, { TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE })
-			end
 			if on then
-				fill.BackgroundTransparency = 0
-				line.Color = T.OUTLINE
 				nameLbl.TextColor3 = T.TEXT_ACTIVE
 			end
-			box.MouseEnter:Connect(function()
-				if not on then
-					tw(line, FAST, { Color = T.OUTLINE })
-				end
-			end)
-			box.MouseLeave:Connect(function()
-				tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
-			end)
-			box.Activated:Connect(function()
-				on = not on
-				api:Set(row.switch, on)
-				paint()
-			end)
+			local box = makeSquare(r, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), ZIndex = 2 }, on,
+				function(v)
+					on = v
+					api:Set(row.switch, v)
+					tw(nameLbl, FAST, { TextColor3 = v and T.TEXT_ACTIVE or T.TEXT_IDLE })
+				end)
 			box.MouseButton2Click:Connect(openThis)
 		end
 
 		if row.key then
-			local startText = keyText()
 			local k = mk("TextButton", {
 				AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
-				Size = UDim2.fromOffset(keyWidth(startText), ROW_H), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 12,
-				Text = startText, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2,
-				TextColor3 = (api:Get("Key") == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER,
+				Size = UDim2.fromOffset(keyWidth(keyText()), ROW_H), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+				TextSize = 12, Text = keyText(), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2, TextColor3 = keyColor(),
 			}, r)
 			k.MouseEnter:Connect(function()
 				if listening ~= k then
@@ -1503,40 +1322,32 @@ function Trigger.build(container, ctx)
 			end)
 			k.MouseLeave:Connect(function()
 				if listening ~= k then
-					k.TextColor3 = (api:Get("Key") == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER
+					k.TextColor3 = keyColor()
 				end
 			end)
 			k.Activated:Connect(function()
-				if listening == k then
+				local wasMe = listening == k
+				if listening then
+					fitKey(listening, keyText())
 					listening = nil
-					k.Text = keyText()
-					tw(k, FAST, { Size = UDim2.fromOffset(keyWidth(k.Text), ROW_H) })
+				end
+				if wasMe then
 					return
 				end
-				if listening then
-					local prevText = keyText()
-					listening.Text = prevText
-					tw(listening, FAST, { Size = UDim2.fromOffset(keyWidth(prevText), ROW_H) })
-				end
 				listening = k
-				k.Text = "[...]"
 				k.TextColor3 = T.TEXT_ACTIVE
-				tw(k, FAST, { Size = UDim2.fromOffset(keyWidth("[...]"), ROW_H) })
+				fitKey(k, "[...]")
 			end)
-			k.MouseButton2Click:Connect(function()
-				if row.panel then
-					toggleRowPanel(k, row)
-				end
-			end)
-			keyAnchor = k
+			k.MouseButton2Click:Connect(openThis)
+			anchor = k
 		elseif row.panel and not row.switch then
-			local shownText = row.show and ("[" .. tostring(api:Get(row.show)) .. "]") or "[...]"
-			local hintLbl = text(r, shownText, UDim2.new(1, -110, 0, 0), UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
-			hintLbl.ZIndex = 2
+			local hint = text(r, row.show and ("[" .. tostring(api:Get(row.show)) .. "]") or "[...]", UDim2.new(1, -110, 0, 0),
+				UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
+			hint.ZIndex = 2
 			if row.show then
-				valueLabels[row.show] = hintLbl
+				valueLabels[row.show] = hint
 			end
-			keyAnchor = hintLbl
+			anchor = hint
 		end
 
 		hit.MouseEnter:Connect(function()
@@ -1554,28 +1365,23 @@ function Trigger.build(container, ctx)
 			Name = sec.title, LayoutOrder = si, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
 		}, list)
-		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+		stroke(box)
 		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, box)
 		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, box)
-
 		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, box)
 		text(head, sec.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 14), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
 		mk("Frame", { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, head)
-
 		for ri, row in ipairs(sec.rows) do
 			buildRow(box, 1 + ri, row)
 		end
 	end
 
-	---------------------------------------------------------------------
-	-- unload
-	---------------------------------------------------------------------
 	local function unload()
 		if not running then
 			return
 		end
 		running = false
-		closePanelNow()
+		closePanel()
 		pcall(function()
 			api:Unload()
 		end)
@@ -1588,7 +1394,7 @@ function Trigger.build(container, ctx)
 		if env and env.Y1_TRIGGERBOT == api then
 			env.Y1_TRIGGERBOT = nil
 		end
-		if list and list.Parent then
+		if list.Parent then
 			list:Destroy()
 		end
 	end
