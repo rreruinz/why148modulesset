@@ -45,8 +45,10 @@ function Module.build(page, ctx)
 
 	-- a dark box with the soft top-to-bottom gradient and a thin outline
 	local function makeBox(x, y, w, h, name)
+		-- Active = true: the box swallows mouse clicks, so pressing on it can no longer start dragging the panel
+		-- (the panel is only dragged from the dotted area around the boxes)
 		local box = mk("Frame", {
-			Name = name, BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+			Name = name, BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, Active = true,
 			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), ZIndex = 1,
 		}, page)
 		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(BOX_TOP, BOX_BOTTOM) }, box)
