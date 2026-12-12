@@ -753,7 +753,7 @@ local SECTIONS = {
 		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay",
 			inline = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } },
 		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
-			inline = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } },
+			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
 	} },
 	{ title = "options", rows = {
 		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { "FireMethod" } } },
