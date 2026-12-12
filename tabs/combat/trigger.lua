@@ -756,9 +756,9 @@ local SECTIONS = {
 			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
 	} },
 	{ title = "options", rows = {
-		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { "FireMethod" } } },
-		{ id = "part", title = "Hit Part", show = "HitPart", panel = { chips = { "HitPart" } } },
-		{ id = "cross", title = "Crosshair", show = "CrosshairMode", panel = { chips = { "CrosshairMode" } } },
+		{ id = "fire", title = "Fire Method", dropdown = "FireMethod" },
+		{ id = "part", title = "Hit Part", dropdown = "HitPart" },
+		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode" },
 	} },
 	{ title = "checks", rows = {
 		{ id = "team", title = "Team Check", switch = "TeamCheck" },
@@ -1276,18 +1276,19 @@ function Trigger.build(container, ctx)
 
 	-- the mode row: a box showing the current mode. Clicking it opens the choices in their OWN pop-out under
 	-- the box (same width as the box), so the pop-out this row lives in never grows.
-	local function addModeDropdown(parent, order)
-		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
-		text(row, "mode", UDim2.fromOffset(0, 0), UDim2.new(0.5, 0, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+	-- a box showing the current value of an enum setting, with a caret. Clicking it opens the choices in their OWN
+	-- pop-out right under the box (same width, fade + grow animation). Used by the mode row and the option rows.
+	local function makeDropdownBox(row, key, width)
 		local box = mk("Frame", {
-			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(100, 20),
-			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(width or 100, 20),
+			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 3,
 		}, row)
 		stroke(box)
-		local valLbl = text(box, string.lower(api:Get("Mode")), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, T.TEXT_HOVER)
+		local valLbl = text(box, string.lower(tostring(api:Get(key))), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, T.TEXT_HOVER)
+		valLbl.ZIndex = 4
 		local setCaret = makeCaret(box)
 		setCaret(false, T.TEXT_IDLE)
-		local click = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, box)
+		local click = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, box)
 
 		click.Activated:Connect(function()
 			if drop and drop.anchor == box then
@@ -1301,8 +1302,8 @@ function Trigger.build(container, ctx)
 			end
 			drop = f
 			setCaret(true, T.TEXT_HOVER)
-			for i, opt in ipairs(ENUMS.Mode) do
-				local chosen = api:Get("Mode") == opt
+			for i, opt in ipairs(ENUMS[key]) do
+				local chosen = api:Get(key) == opt
 				local b = mk("TextButton", {
 					LayoutOrder = i, Text = string.lower(opt), AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 20),
 					BackgroundColor3 = WHITE, BackgroundTransparency = chosen and 0.85 or 1, BorderSizePixel = 0,
@@ -1323,13 +1324,20 @@ function Trigger.build(container, ctx)
 					end
 				end)
 				b.Activated:Connect(function()
-					api:Set("Mode", opt)
+					api:Set(key, opt)
 					valLbl.Text = string.lower(opt)
 					closeDrop()
 				end)
 			end
 			showFloat(f)
 		end)
+		return box
+	end
+
+	local function addModeDropdown(parent, order)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
+		text(row, "mode", UDim2.fromOffset(0, 0), UDim2.new(0.5, 0, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		makeDropdownBox(row, "Mode", 100)
 	end
 
 	-- builds the content of one row's pop-out
@@ -1426,6 +1434,11 @@ function Trigger.build(container, ctx)
 		local labelX = row.switch and 20 or 0
 		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		nameLbl.ZIndex = 2
+
+		if row.dropdown then
+			nameLbl.Size = UDim2.new(1, -110, 1, 0)
+			makeDropdownBox(r, row.dropdown, 100)
+		end
 
 		local anchor = r   -- the key box / value label replaces this below
 		local on = row.switch and api:Get(row.switch) and true or false
