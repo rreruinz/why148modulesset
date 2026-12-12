@@ -1147,9 +1147,19 @@ function Trigger.build(container, ctx)
 
 	-- an inline slider row (no pop-out):  name |bar| - value +   Drag the bar, or click - / + (hold to repeat).
 	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
-	local function addInlineSlider(parent, order, spec)
+	-- width of a slider name in pixels (so a short name like "Min" leaves more room for the bar)
+	local function nameWidth(str)
+		local ok, size = pcall(function()
+			return TextService:GetTextSize(str, 12, Enum.Font.Gotham, Vector2.new(1000, 100))
+		end)
+		return math.ceil(ok and size.X or (#str * 7))
+	end
+
+	-- labelW = width reserved for the name; the bar starts right after it
+	local function addInlineSlider(parent, order, spec, labelW)
+		labelW = labelW or 56
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
-		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(56, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(labelW + 4, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		local valLbl = text(row, "", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(48, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
 			Enum.TextXAlignment.Center)
 		local track, fill = makeSliderTrack(row, {})
@@ -1221,8 +1231,8 @@ function Trigger.build(container, ctx)
 				track.Size = UDim2.new(1, 0, 0, 8)
 			else
 				row.Size = UDim2.new(1, 0, 0, ROW_H)
-				track.Position = UDim2.new(0, 62, 0, 6)
-				track.Size = UDim2.new(1, -142, 0, 8)
+				track.Position = UDim2.new(0, labelW + 8, 0, 6)
+				track.Size = UDim2.new(1, -(labelW + 8 + 80), 0, 8)
 			end
 		end
 		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
@@ -1484,9 +1494,14 @@ function Trigger.build(container, ctx)
 		for _, row in ipairs(sec.rows) do
 			n = n + 1
 			buildRow(box, n, row)
+			-- the sliders of one row share the width of their longest name, so their bars line up
+			local labelW = 0
+			for _, spec in ipairs(row.inline or {}) do
+				labelW = math.max(labelW, nameWidth(spec.name))
+			end
 			for _, spec in ipairs(row.inline or {}) do
 				n = n + 1
-				addInlineSlider(box, n, spec)
+				addInlineSlider(box, n, spec, labelW)
 			end
 		end
 	end
