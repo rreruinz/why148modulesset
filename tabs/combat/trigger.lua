@@ -9,6 +9,8 @@
 --   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
 --   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
 --     the box), so the first pop-out never grows or changes size.
+--   * Random Delay and Auto Lead have no pop-out: their sliders sit right under the row as  name |bar| - 10 +
+--     (click - / + or hold to repeat, drag the bar). On a narrow page the bar drops to its own line.
 --   * Fire Method / Hit Part / Crosshair hold a vertical list of options, the other pop-outs hold sliders.
 -- While a pop-out (or a drop-down) is open, everything behind it is locked: no hover, no highlight, no clicks,
 -- until you close it. Clicking anywhere outside closes it, so a click on a row only closes the pop-out.
@@ -748,10 +750,10 @@ local SECTIONS = {
 	{ title = "triggerbot", rows = {
 		{ id = "trigger", title = "Triggerbot", switch = "Enabled", key = true, panel = "trigger" },
 		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
-		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay", panel = {
-			sliders = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } } },
-		{ id = "lead", title = "Auto Lead", switch = "AutoLead", panel = {
-			sliders = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } } },
+		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay",
+			inline = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } },
+		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
+			inline = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } },
 	} },
 	{ title = "options", rows = {
 		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { "FireMethod" } } },
@@ -1133,6 +1135,92 @@ function Trigger.build(container, ctx)
 		refresh()
 	end
 
+	-- an inline slider row (no pop-out):  name |bar| - value +   Drag the bar, or click - / + (hold to repeat).
+	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
+	local function addInlineSlider(parent, order, spec)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
+		text(row, spec.name, UDim2.fromOffset(20, 0), UDim2.fromOffset(52, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		local valLbl = text(row, "", UDim2.new(1, -70, 0, 0), UDim2.fromOffset(54, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
+			Enum.TextXAlignment.Center)
+		local track = mk("Frame", { BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0 }, row)
+		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.TEXT_ACTIVE, BorderSizePixel = 0 }, track)
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -6), Size = UDim2.new(1, 0, 0, 14) }, track)
+
+		local function refresh()
+			local v = api:Get(spec.key)
+			fill.Size = UDim2.new((v - spec.min) / (spec.max - spec.min), 0, 1, 0)
+			valLbl.Text = string.format(spec.fmt, v)
+		end
+		local function setValue(v)
+			v = spec.min + math.floor((v - spec.min) / spec.step + 0.5) * spec.step
+			api:Set(spec.key, math.clamp(v, spec.min, spec.max))
+			refresh()
+		end
+		local function setFromX(px)
+			local w = track.AbsoluteSize.X
+			if w > 0 then
+				setValue(spec.min + math.clamp((px - track.AbsolutePosition.X) / w, 0, 1) * (spec.max - spec.min))
+			end
+		end
+		hit.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragSlider = setFromX
+				setFromX(input.Position.X)
+			end
+		end)
+
+		local function stepButton(str, x, dir)
+			local b = mk("TextButton", {
+				Text = str, AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.new(1, x, 0, 0),
+				Size = UDim2.fromOffset(16, ROW_H), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = T.TEXT_IDLE,
+			}, row)
+			local token = 0
+			b.MouseEnter:Connect(function()
+				b.TextColor3 = T.TEXT_HOVER
+			end)
+			b.MouseLeave:Connect(function()
+				token = token + 1
+				b.TextColor3 = T.TEXT_IDLE
+			end)
+			b.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+					local mine = token
+					setValue(api:Get(spec.key) + dir * spec.step)
+					task.spawn(function()
+						task.wait(0.35)
+						while running and token == mine do
+							setValue(api:Get(spec.key) + dir * spec.step)
+							task.wait(0.05)
+						end
+					end)
+				end
+			end)
+			b.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+				end
+			end)
+		end
+		stepButton("-", -86, -1)
+		stepButton("+", -16, 1)
+
+		local function layout()
+			if row.AbsoluteSize.X < 200 then
+				row.Size = UDim2.new(1, 0, 0, 32)
+				track.Position = UDim2.new(0, 20, 0, 26)
+				track.Size = UDim2.new(1, -20, 0, 2)
+			else
+				row.Size = UDim2.new(1, 0, 0, ROW_H)
+				track.Position = UDim2.new(0, 76, 0, 9)
+				track.Size = UDim2.new(1, -168, 0, 2)
+			end
+		end
+		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+		layout()
+		refresh()
+	end
+
 	-- "show in list": a tiny gradient square that does nothing yet (for later)
 	local function addShowInList(parent, order, rowId)
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
@@ -1383,8 +1471,14 @@ function Trigger.build(container, ctx)
 		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, box)
 		text(head, sec.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 14), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
 		mk("Frame", { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, head)
-		for ri, row in ipairs(sec.rows) do
-			buildRow(box, 1 + ri, row)
+		local n = 1
+		for _, row in ipairs(sec.rows) do
+			n = n + 1
+			buildRow(box, n, row)
+			for _, spec in ipairs(row.inline or {}) do
+				n = n + 1
+				addInlineSlider(box, n, spec)
+			end
 		end
 	end
 
