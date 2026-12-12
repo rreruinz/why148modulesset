@@ -1162,6 +1162,13 @@ function Trigger.build(container, ctx)
 		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(labelW + 4, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		local valLbl = text(row, "", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(48, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
 			Enum.TextXAlignment.Center)
+		valLbl.Visible = false
+		-- the number is a text box: click it, type an amount, press Enter. It is clamped between min and max
+		local valBox = mk("TextBox", {
+			Text = "", ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Position = valLbl.Position, Size = valLbl.Size, Font = Enum.Font.Gotham, TextSize = 12,
+			TextColor3 = T.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Center,
+		}, row)
 		local track, fill = makeSliderTrack(row, {})
 		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -5), Size = UDim2.new(1, 0, 0, 18) }, track)
 
@@ -1169,12 +1176,29 @@ function Trigger.build(container, ctx)
 			local v = api:Get(spec.key)
 			fill.Size = UDim2.new((v - spec.min) / (spec.max - spec.min), 0, 1, 0)
 			valLbl.Text = string.format(spec.fmt, v)
+			if not valBox:IsFocused() then
+				valBox.Text = valLbl.Text
+			end
 		end
 		local function setValue(v)
 			v = spec.min + math.floor((v - spec.min) / spec.step + 0.5) * spec.step
 			api:Set(spec.key, math.clamp(v, spec.min, spec.max))
 			refresh()
 		end
+		valBox.Focused:Connect(function()
+			valBox.Text = string.format("%g", api:Get(spec.key))
+			valBox.TextColor3 = T.TEXT_ACTIVE
+		end)
+		valBox.FocusLost:Connect(function()
+			local n = tonumber(string.match(valBox.Text, "-?%d+%.?%d*"))
+			valBox.TextColor3 = T.TEXT_HOVER
+			if n then
+				setValue(math.clamp(n, spec.min, spec.max)) -- never outside min..max
+			else
+				refresh()
+			end
+			valBox.Text = string.format(spec.fmt, api:Get(spec.key))
+		end)
 		local function setFromX(px)
 			local w = track.AbsoluteSize.X
 			if w > 0 then
