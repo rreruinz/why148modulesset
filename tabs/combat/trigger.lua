@@ -22,7 +22,7 @@
 
 local CONFIG = {
 	Enabled = false, Key = Enum.KeyCode.T, Mode = "Toggle", HitPart = "Any", FireMethod = "Tool Activate",
-	RequireTool = false, MinDist = 0, MaxDist = 1000, TeamCheck = true, ForceFieldCheck = true,
+	RequireTool = false, MinDist = 0, MaxDist = 1000, TeamCheck = false, ForceFieldCheck = false,
 	HealthCheck = false, MinHealth = 20, KnockedCheck = false, DelayMs = 0, RandomDelay = false,
 	RandMin = 10, RandMax = 60, ReleaseMs = 15, CooldownMs = 0, GraceMs = 50, HitboxPx = 6, LeadMs = 40,
 	AutoLead = false, MaxLeadStuds = 10, Rings = 2, RingRays = 8, LosRays = 7, MaxCandidates = 6,
@@ -763,9 +763,9 @@ local SECTIONS = {
 	{ title = "checks", rows = {
 		{ id = "team", title = "Team Check", switch = "TeamCheck" },
 		{ id = "ff", title = "Forcefield Check", switch = "ForceFieldCheck" },
-		{ id = "health", title = "Health Check", switch = "HealthCheck", panel = {
-			sliders = { sl("MinHealth", "Min Health", 1, "%d") } } },
-		{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck" },
+		{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck", note = "[zee hood only]" },
+		{ id = "health", title = "Health Check", switch = "HealthCheck",
+			inline = { sl("MinHealth", "Min Health", 1, "%d") } },
 	} },
 	{ title = "tuning", rows = {
 		{ id = "delay", title = "Delay", panel = {
@@ -1439,6 +1439,13 @@ function Trigger.build(container, ctx)
 			local dw = row.dropW or 160
 			nameLbl.Size = UDim2.new(1, -(dw + 10), 1, 0)
 			makeDropdownBox(r, row.dropdown, dw)
+		end
+
+		if row.note then
+			local nl = text(r, row.note, UDim2.new(1, -110, 0, 0), UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 10,
+				Color3.fromRGB(85, 85, 94), Enum.TextXAlignment.Right)
+			nl.ZIndex = 2
+			nameLbl.Size = UDim2.new(1, -labelX - 120, 1, 0)
 		end
 
 		local anchor = r   -- the key box / value label replaces this below
