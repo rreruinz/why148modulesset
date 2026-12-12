@@ -756,7 +756,7 @@ local SECTIONS = {
 			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
 	} },
 	{ title = "options", rows = {
-		{ id = "fire", title = "Fire Method", dropdown = "FireMethod" },
+		{ id = "fire", title = "Fire Method", dropdown = "FireMethod", dropW = 115 },
 		{ id = "part", title = "Hit Part", dropdown = "HitPart" },
 		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode" },
 	} },
@@ -1436,8 +1436,9 @@ function Trigger.build(container, ctx)
 		nameLbl.ZIndex = 2
 
 		if row.dropdown then
-			nameLbl.Size = UDim2.new(1, -125, 1, 0)
-			makeDropdownBox(r, row.dropdown, 115)
+			local dw = row.dropW or 160
+			nameLbl.Size = UDim2.new(1, -(dw + 10), 1, 0)
+			makeDropdownBox(r, row.dropdown, dw)
 		end
 
 		local anchor = r   -- the key box / value label replaces this below
