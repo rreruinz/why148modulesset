@@ -1051,13 +1051,14 @@ function Trigger.build(container, ctx)
 	-- the Hub draws its panels with IgnoreGuiInset off, so AbsolutePosition already matches the mouse here
 	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
 
-	-- keeps the panel glued to the bottom left of its row, on screen, every frame
+	-- keeps the panel glued under its anchor (the keybind box when the row has one, else the row itself),
+	-- right-aligned to the anchor's right edge, on screen, every frame
 	local function placePanel(p)
 		local a = p.anchor.AbsolutePosition
 		local sz = p.anchor.AbsoluteSize
 		local vp = screenGui.AbsoluteSize
 		local w = PANEL_W
-		local x = math.clamp(a.X, 4, math.max(4, vp.X - w - 4))
+		local x = math.clamp(a.X + sz.X - w, 4, math.max(4, vp.X - w - 4))
 		local y = a.Y + sz.Y + 4
 		p.outer.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
 	end
@@ -1227,49 +1228,64 @@ function Trigger.build(container, ctx)
 		local setCaret = makeCaret(box, false)
 		local click = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, box)
 
+		local BOX_W = 100
 		local list2Order = order + 1
+		-- its own row, just wide enough to hold a BOX_W list right-aligned under the mode box
+		local list2Row = mk("Frame", { LayoutOrder = list2Order, Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1 }, parent)
 		local list2 = mk("Frame", {
-			LayoutOrder = list2Order, Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1, ClipsDescendants = true,
-		}, parent)
+			AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(BOX_W, 0),
+			BackgroundTransparency = 1, ClipsDescendants = true,
+		}, list2Row)
 		local open = false
 		local btns = {}
 		local function paintOptions()
 			local now = api:Get("Mode")
 			for i = 1, #ENUMS.Mode do
-				btns[i].btn.TextColor3 = (ENUMS.Mode[i] == now) and T.TEXT_ACTIVE or T.TEXT_IDLE
+				local on = (ENUMS.Mode[i] == now)
+				btns[i].face.BackgroundTransparency = on and 0.85 or 1
+				btns[i].btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
 			end
 		end
 		for i, opt in ipairs(ENUMS.Mode) do
 			local f = mk("Frame", {
 				Position = UDim2.fromOffset(0, (i - 1) * 20), Size = UDim2.new(1, 0, 0, 20),
-				BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
+				BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 1, BorderSizePixel = 0,
 			}, list2)
 			local btn = mk("TextButton", {
 				Text = string.lower(opt), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false,
-				Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left,
+				Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2,
 			}, f)
 			mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, btn)
-			btns[i] = { frame = f, btn = btn }
+			btns[i] = { face = f, btn = btn }
 			btn.MouseEnter:Connect(function()
+				tw(f, FAST, { BackgroundTransparency = 0.85 })
 				if api:Get("Mode") ~= opt then
 					btn.TextColor3 = T.TEXT_HOVER
 				end
 			end)
-			btn.MouseLeave:Connect(paintOptions)
+			btn.MouseLeave:Connect(function()
+				tw(f, FAST, { BackgroundTransparency = (api:Get("Mode") == opt) and 0.85 or 1 })
+				if api:Get("Mode") ~= opt then
+					btn.TextColor3 = T.TEXT_IDLE
+				end
+			end)
 			btn.Activated:Connect(function()
 				api:Set("Mode", opt)
 				valLbl.Text = string.lower(opt)
 				paintOptions()
 				open = false
 				setCaret(false, T.TEXT_IDLE)
-				tw(list2, RESIZE, { Size = UDim2.new(1, 0, 0, 0) })
+				tw(list2, RESIZE, { Size = UDim2.fromOffset(BOX_W, 0) })
 			end)
 		end
 		paintOptions()
 		click.Activated:Connect(function()
 			open = not open
 			setCaret(open, T.TEXT_HOVER)
-			tw(list2, RESIZE, { Size = UDim2.new(1, 0, 0, open and (#ENUMS.Mode * 20) or 0) })
+			tw(list2, RESIZE, { Size = UDim2.fromOffset(BOX_W, open and (#ENUMS.Mode * 20) or 0) })
+		end)
+		list2:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			list2Row.Size = UDim2.new(1, 0, 0, list2.AbsoluteSize.Y)
 		end)
 	end
 
@@ -1426,9 +1442,10 @@ function Trigger.build(container, ctx)
 		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		nameLbl.ZIndex = 2
 
+		local keyAnchor = r   -- the keybind box / value hint sets this below, once it is created
 		local function openThis()
 			if row.panel then
-				toggleRowPanel(r, row)
+				toggleRowPanel(keyAnchor, row)
 			end
 		end
 		hit.MouseButton2Click:Connect(openThis)
@@ -1506,7 +1523,12 @@ function Trigger.build(container, ctx)
 				k.TextColor3 = T.TEXT_ACTIVE
 				tw(k, FAST, { Size = UDim2.fromOffset(keyWidth("[...]"), ROW_H) })
 			end)
-			k.MouseButton2Click:Connect(openThis)
+			k.MouseButton2Click:Connect(function()
+				if row.panel then
+					toggleRowPanel(k, row)
+				end
+			end)
+			keyAnchor = k
 		elseif row.panel and not row.switch then
 			local shownText = row.show and ("[" .. tostring(api:Get(row.show)) .. "]") or "[...]"
 			local hintLbl = text(r, shownText, UDim2.new(1, -110, 0, 0), UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
@@ -1514,6 +1536,7 @@ function Trigger.build(container, ctx)
 			if row.show then
 				valueLabels[row.show] = hintLbl
 			end
+			keyAnchor = hintLbl
 		end
 
 		hit.MouseEnter:Connect(function()
