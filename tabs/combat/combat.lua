@@ -21,6 +21,8 @@ function Module.build(page, ctx)
 	local mk = ctx.Make
 	local T = ctx.Theme or {}
 	local TweenService = game:GetService("TweenService")
+	local CollectionService = game:GetService("CollectionService")
+	local NO_DRAG = ctx.NoDragTag or "HubNoDrag" -- tagged objects never start dragging the panel (see hub_panels.lua)
 
 	local PAD, GAP = 10, 10 -- space around the boxes / between the two columns
 	local TAB_H, TAB_W = 22, 64 -- the Silent / Trigger tabs
@@ -45,14 +47,15 @@ function Module.build(page, ctx)
 
 	-- a dark box with the soft top-to-bottom gradient and a thin outline
 	local function makeBox(x, y, w, h, name)
-		-- Active = true: the box swallows mouse clicks, so pressing on it can no longer start dragging the panel
-		-- (the panel is only dragged from the dotted area around the boxes)
+		-- the box is an overlay over the dotted background: tagged NO_DRAG (the hub ignores presses on it, so the
+		-- hold / drag effect only starts on the dotted background) and Active so clicks do not go through it
 		local box = mk("Frame", {
 			Name = name, BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, Active = true,
 			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), ZIndex = 1,
 		}, page)
 		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(BOX_TOP, BOX_BOTTOM) }, box)
 		stroke(box)
+		CollectionService:AddTag(box, NO_DRAG)
 		return box
 	end
 
@@ -127,6 +130,7 @@ function Module.build(page, ctx)
 		}, page)
 		local tab = { gradient = mk("UIGradient", { Rotation = 90 }, face), over = false }
 		stroke(face)
+		CollectionService:AddTag(face, NO_DRAG)
 
 		-- the button only carries the text ("Silent" / "Trigger")
 		local button = mk("TextButton", {
@@ -174,7 +178,7 @@ function Module.build(page, ctx)
 				warn("[combat] " .. info.file .. " has no build function")
 				return
 			end
-			local sub = { Make = mk, Theme = T, Load = ctx.Load, Width = pageW, Height = pageH, Parent = ctx }
+			local sub = { Make = mk, Theme = T, Load = ctx.Load, Width = pageW, Height = pageH, NoDragTag = NO_DRAG, Parent = ctx }
 			local ok, res = pcall(mod.build, bodies[i], sub)
 			if not ok then
 				warn("[combat] " .. info.file .. " error: " .. tostring(res))
