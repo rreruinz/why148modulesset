@@ -8,9 +8,9 @@
 --   [ ] Require Tool                 the key box on the right: click it, press a key (Esc / Backspace clears)
 --   ...
 --
--- RIGHT-CLICK a row (or left-click a row that has no square) to open its panel UNDER that row, inside the list
--- (it is not a floating card any more). The row's panel pushes the rows below it down and the box smoothly
--- resizes to fit whatever is inside it, every time that changes.
+-- RIGHT-CLICK a row (or left-click a row that has no square) to open its panel: it fades and grows in,
+-- anchored to the bottom left of that row, so it floats just under the row instead of beside it. It smoothly
+-- resizes to fit whatever is inside it, every time that changes (for example the mode list opening).
 --   * the key box: narrow "[...]" while you are picking a key, and smoothly widens to fit "[LeftShift]" (or
 --     whatever you set) once it is set.
 --   * Triggerbot's panel: a "show in list" row (a tiny gradient square, does nothing yet - for later) and a
@@ -1044,8 +1044,23 @@ function Trigger.build(container, ctx)
 	-- match) holds inner (AutomaticSize Y). Whatever grows or shrinks inner (a dropdown opening, a slider
 	-- added) is picked up by the watcher below and the outer box smoothly resizes to match every time.
 	---------------------------------------------------------------------
-	local openPanel = nil   -- { wrap, outer, inner, id }
+	local openPanel = nil   -- { outer, inner, anchor, id }
 	local valueLabels = {}  -- [setting key] = the label on a row that shows its current value
+	local PANEL_W = 170
+
+	-- the Hub draws its panels with IgnoreGuiInset off, so AbsolutePosition already matches the mouse here
+	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
+
+	-- keeps the panel glued to the bottom left of its row, on screen, every frame
+	local function placePanel(p)
+		local a = p.anchor.AbsolutePosition
+		local sz = p.anchor.AbsoluteSize
+		local vp = screenGui.AbsoluteSize
+		local w = PANEL_W
+		local x = math.clamp(a.X, 4, math.max(4, vp.X - w - 4))
+		local y = a.Y + sz.Y + 4
+		p.outer.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
+	end
 
 	local function refreshValues()
 		for key, lbl in pairs(valueLabels) do
@@ -1059,15 +1074,12 @@ function Trigger.build(container, ctx)
 		end
 		local p = openPanel
 		openPanel = nil
-		tw(p.outer, CLOSE, { Size = UDim2.new(1, 0, 0, 0), GroupTransparency = 1 })
+		tw(p.outer, CLOSE, { Size = UDim2.fromOffset(PANEL_W, 0), GroupTransparency = 1 })
 		task.delay(CLOSE.Time + 0.03, function()
-			if p.outer and p.outer.Parent then
-				p.outer.Visible = false
-				for _, c in ipairs(p.inner:GetChildren()) do
-					if c:IsA("GuiObject") then
-						c:Destroy()
-					end
-				end
+			if p.outer then
+				pcall(function()
+					p.outer:Destroy()
+				end)
 			end
 		end)
 	end
@@ -1277,19 +1289,32 @@ function Trigger.build(container, ctx)
 		end
 	end
 
-	local function toggleRowPanel(wrap, outer, inner, row)
+	-- builds a fresh floating panel just under `anchor` (the row's frame)
+	local function toggleRowPanel(anchor, row)
 		if openPanel and openPanel.id == row.id then
 			closePanelNow()
 			return
 		end
 		closePanelNow()
+
+		local outer = mk("CanvasGroup", {
+			Name = "Panel", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
+			Size = UDim2.fromOffset(PANEL_W, 0), GroupTransparency = 1, ZIndex = 80, Active = true,
+		}, screenGui)
+		CollectionService:AddTag(outer, ctx.NoDragTag)
+		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, outer)
+		local inner = mk("Frame", {
+			Name = "Inner", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+		}, outer)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, inner)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, inner)
+
 		fillPanel(inner, row)
-		outer.Visible = true
-		outer.GroupTransparency = 1
-		outer.Size = UDim2.new(1, 0, 0, 0)
+		openPanel = { outer = outer, inner = inner, anchor = anchor, id = row.id }
+		placePanel(openPanel)
 		local target = inner.AbsoluteSize.Y
-		tw(outer, OPEN, { Size = UDim2.new(1, 0, 0, target), GroupTransparency = 0 })
-		openPanel = { wrap = wrap, outer = outer, inner = inner, id = row.id }
+		outer.Size = UDim2.fromOffset(PANEL_W, 0)
+		tw(outer, OPEN, { Size = UDim2.fromOffset(PANEL_W, target), GroupTransparency = 0 })
 	end
 
 	-- clicking anywhere outside the open row's wrap closes it; so does Escape and hiding this page
@@ -1299,7 +1324,8 @@ function Trigger.build(container, ctx)
 		end
 		local t = input.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch then
-			if not insideRect(openPanel.wrap, pressPoint(input)) then
+			local p = pressPoint(input)
+			if not insideRect(openPanel.outer, p) and not insideRect(openPanel.anchor, p) then
 				closePanelNow()
 			end
 		elseif t == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape and not listening then
@@ -1328,9 +1354,14 @@ function Trigger.build(container, ctx)
 	-- (the mode list opening / closing, or anything else added to it later)
 	conns[#conns + 1] = game:GetService("RunService").Heartbeat:Connect(function()
 		if openPanel then
+			if not openPanel.anchor.Visible or not openPanel.anchor:IsDescendantOf(game) then
+				closePanelNow()
+				return
+			end
+			placePanel(openPanel)
 			local want = openPanel.inner.AbsoluteSize.Y
 			if math.abs(openPanel.outer.Size.Y.Offset - want) > 0.5 and openPanel.outer.GroupTransparency < 0.5 then
-				tw(openPanel.outer, RESIZE, { Size = UDim2.new(1, 0, 0, want) })
+				tw(openPanel.outer, RESIZE, { Size = UDim2.fromOffset(PANEL_W, want) })
 			end
 		end
 	end)
@@ -1389,33 +1420,15 @@ function Trigger.build(container, ctx)
 	-- rows
 	---------------------------------------------------------------------
 	local function buildRow(parent, order, row)
-		local wrap = mk("Frame", {
-			Name = row.id .. "Wrap", LayoutOrder = order, Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-		}, parent)
-		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, wrap)
-
-		local r = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, wrap)
+		local r = mk("Frame", { Name = row.id, LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
 		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1), ZIndex = 1 }, r)
 		local labelX = row.switch and 20 or 0
 		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		nameLbl.ZIndex = 2
 
-		-- the panel for this row (collapsed until opened)
-		local panelOuter = mk("CanvasGroup", {
-			Name = "Panel", LayoutOrder = 2, BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
-			ClipsDescendants = true, Size = UDim2.new(1, 0, 0, 0), GroupTransparency = 1, Visible = false,
-		}, wrap)
-		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, panelOuter)
-		local panelInner = mk("Frame", {
-			Name = "Inner", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-		}, panelOuter)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, panelInner)
-		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, panelInner)
-
 		local function openThis()
 			if row.panel then
-				toggleRowPanel(wrap, panelOuter, panelInner, row)
+				toggleRowPanel(r, row)
 			end
 		end
 		hit.MouseButton2Click:Connect(openThis)
