@@ -768,15 +768,15 @@ local SECTIONS = {
 			inline = { sl("MinHealth", "Min Health", 1, "%d") } },
 	} },
 	{ title = "tuning", rows = {
-		{ id = "delay", title = "Delay", panel = {
-			sliders = { sl("DelayMs", "Delay", 5, "%d ms"), sl("ReleaseMs", "Release", 5, "%d ms"),
-				sl("CooldownMs", "Cooldown", 10, "%d ms"), sl("GraceMs", "Grace", 5, "%d ms") } } },
-		{ id = "dist", title = "Distance", panel = {
-			sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } } },
-		{ id = "detect", title = "Detection", panel = {
-			sliders = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"),
+		{ id = "delay", title = "Delay",
+			inline = { sl("DelayMs", "Delay", 5, "%d ms"), sl("ReleaseMs", "Release", 5, "%d ms"),
+				sl("CooldownMs", "Cooldown", 10, "%d ms"), sl("GraceMs", "Grace", 5, "%d ms") } },
+		{ id = "dist", title = "Distance",
+			inline = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
+		{ id = "detect", title = "Detection",
+			inline = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"),
 				sl("RingRays", "Ring Rays", 1, "%d"), sl("LosRays", "Line Rays", 1, "%d"),
-				sl("MaxCandidates", "Targets", 1, "%d") } } },
+				sl("MaxCandidates", "Targets", 1, "%d") } },
 	} },
 }
 
@@ -1160,7 +1160,7 @@ function Trigger.build(container, ctx)
 		labelW = labelW or 56
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
 		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(labelW + 4, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
-		local valLbl = text(row, "", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(48, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
+		local valLbl = text(row, "", UDim2.new(1, -56, 0, 0), UDim2.fromOffset(44, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
 			Enum.TextXAlignment.Center)
 		valLbl.Visible = false
 		-- the number is a text box: click it, type an amount, press Enter. It is clamped between min and max
@@ -1245,7 +1245,7 @@ function Trigger.build(container, ctx)
 				end
 			end)
 		end
-		stepButton("-", -72, -1)
+		stepButton("-", -68, -1)
 		stepButton("+", -12, 1)
 
 		local function layout()
@@ -1256,7 +1256,7 @@ function Trigger.build(container, ctx)
 			else
 				row.Size = UDim2.new(1, 0, 0, ROW_H)
 				track.Position = UDim2.new(0, labelW + 8, 0, 6)
-				track.Size = UDim2.new(1, -(labelW + 8 + 80), 0, 8)
+				track.Size = UDim2.new(1, -(labelW + 8 + 76), 0, 8)
 			end
 		end
 		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
@@ -1442,10 +1442,10 @@ function Trigger.build(container, ctx)
 		end
 
 		if row.note then
-			local nl = text(r, row.note, UDim2.new(1, -110, 0, 0), UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 10,
-				Color3.fromRGB(85, 85, 94), Enum.TextXAlignment.Right)
+			-- small light note right next to the name
+			local nl = text(r, row.note, UDim2.fromOffset(labelX + nameWidth(row.title) + 6, 0), UDim2.fromOffset(110, ROW_H),
+				Enum.Font.Gotham, 10, Color3.fromRGB(85, 85, 94))
 			nl.ZIndex = 2
-			nameLbl.Size = UDim2.new(1, -labelX - 120, 1, 0)
 		end
 
 		local anchor = r   -- the key box / value label replaces this below
