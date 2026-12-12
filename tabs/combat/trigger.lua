@@ -1149,8 +1149,8 @@ function Trigger.build(container, ctx)
 	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
 	local function addInlineSlider(parent, order, spec)
 		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
-		text(row, spec.name, UDim2.fromOffset(20, 0), UDim2.fromOffset(52, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
-		local valLbl = text(row, "", UDim2.new(1, -70, 0, 0), UDim2.fromOffset(54, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
+		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(56, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		local valLbl = text(row, "", UDim2.new(1, -60, 0, 0), UDim2.fromOffset(48, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
 			Enum.TextXAlignment.Center)
 		local track, fill = makeSliderTrack(row, {})
 		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -5), Size = UDim2.new(1, 0, 0, 18) }, track)
@@ -1181,7 +1181,7 @@ function Trigger.build(container, ctx)
 		local function stepButton(str, x, dir)
 			local b = mk("TextButton", {
 				Text = str, AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.new(1, x, 0, 0),
-				Size = UDim2.fromOffset(16, ROW_H), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = T.TEXT_IDLE,
+				Size = UDim2.fromOffset(12, ROW_H), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = T.TEXT_IDLE,
 			}, row)
 			local token = 0
 			b.MouseEnter:Connect(function()
@@ -1211,18 +1211,18 @@ function Trigger.build(container, ctx)
 				end
 			end)
 		end
-		stepButton("-", -86, -1)
-		stepButton("+", -16, 1)
+		stepButton("-", -72, -1)
+		stepButton("+", -12, 1)
 
 		local function layout()
 			if row.AbsoluteSize.X < 200 then
 				row.Size = UDim2.new(1, 0, 0, 34)
-				track.Position = UDim2.new(0, 20, 0, 23)
-				track.Size = UDim2.new(1, -20, 0, 8)
+				track.Position = UDim2.new(0, 0, 0, 23)
+				track.Size = UDim2.new(1, 0, 0, 8)
 			else
 				row.Size = UDim2.new(1, 0, 0, ROW_H)
-				track.Position = UDim2.new(0, 76, 0, 6)
-				track.Size = UDim2.new(1, -168, 0, 8)
+				track.Position = UDim2.new(0, 62, 0, 6)
+				track.Size = UDim2.new(1, -142, 0, 8)
 			end
 		end
 		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
