@@ -847,6 +847,16 @@ function Trigger.build(container, ctx)
 		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
 	end
 
+	-- ONE dark background behind the whole page (not one per section): the same soft gradient and thin outline
+	-- as the Aim / tab boxes, lighter at the top and darker toward the bottom. It sits under the list.
+	local backdrop = mk("Frame", {
+		Name = "TriggerBackdrop", BackgroundColor3 = WHITE, BorderSizePixel = 0, Active = true, ZIndex = 0,
+		Size = UDim2.fromScale(1, 1),
+	}, container)
+	mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(28, 28, 32), Color3.fromRGB(12, 12, 14)) }, backdrop)
+	stroke(backdrop, Color3.fromRGB(48, 48, 55))
+	CollectionService:AddTag(backdrop, ctx.NoDragTag)
+
 	local list = mk("ScrollingFrame", {
 		Name = "TriggerList", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 		ScrollBarThickness = 3, ScrollBarImageColor3 = T.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -855,7 +865,7 @@ function Trigger.build(container, ctx)
 	}, container)
 	CollectionService:AddTag(list, ctx.NoDragTag)
 	mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, list)
-	mk("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 2) }, list)
+	mk("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, list)
 
 	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
 
@@ -1532,6 +1542,9 @@ function Trigger.build(container, ctx)
 		end
 		if list.Parent then
 			list:Destroy()
+		end
+		if backdrop.Parent then
+			backdrop:Destroy()
 		end
 	end
 
