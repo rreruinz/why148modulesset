@@ -2,9 +2,10 @@
 -- Roblox Lua. Built into the "Combat" tab of the main panel by hub_panels.lua.
 --
 -- Two backgrounds on top of the dots, both dark with a soft gradient (slightly lighter at the top,
--- darker toward the bottom). Nothing is inside them yet:
---   * LEFT, tall:   "Aim"
---   * RIGHT, shorter, at the top: two tabs, "Silent" and "Trigger". Their pages are built from
+-- darker toward the bottom). Nothing is inside them yet. Both start at the same height and end at the
+-- same height (the bottom of the page), so they are exactly as tall as each other:
+--   * LEFT:  "Aim"
+--   * RIGHT: two tabs, "Silent" and "Trigger". Their pages are built from
 --     tabs/combat/silent.lua and tabs/combat/trigger.lua (downloaded from the same repo).
 --
 -- hub_panels.lua calls  build(page, ctx)  once. ctx = { Make, Theme, Load, Width, Height }
@@ -21,9 +22,10 @@ function Module.build(page, ctx)
 	local TweenService = game:GetService("TweenService")
 
 	local PAD, GAP = 10, 10 -- space around the boxes / between the two columns
-	local TITLE_H = 16 -- room above the "Aim" box for its title
 	local TAB_H, TAB_W = 22, 64 -- the Silent / Trigger tabs
-	local RIGHT_FRACTION = 0.6 -- the right side is this fraction of the left side's height
+	-- the "Aim" title row is as tall as the tabs (minus the 1px the tabs overlap the box), so the left box
+	-- and the right box start at exactly the same height
+	local TITLE_H = TAB_H - 1
 
 	-- box look: lighter at the top, darker at the bottom (keep the difference small)
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
@@ -54,7 +56,8 @@ function Module.build(page, ctx)
 	end
 
 	local colW = math.floor((ctx.Width - PAD * 2 - GAP) / 2)
-	local fullH = ctx.Height - PAD * 2 -- the left column: title + box
+	local fullH = ctx.Height - PAD * 2 -- the height of a whole column (title / tabs row + box)
+	local boxY, boxH = PAD + TITLE_H, fullH - TITLE_H -- where BOTH boxes start, and how tall BOTH are
 	local leftX, rightX = PAD, PAD + colW + GAP
 
 	-- ---------------------------------------------------------
@@ -62,24 +65,22 @@ function Module.build(page, ctx)
 	-- ---------------------------------------------------------
 	mk("TextLabel", {
 		Name = "AimTitle", BackgroundTransparency = 1, BorderSizePixel = 0, Text = "Aim", Font = Enum.Font.Gotham,
-		TextSize = 12, TextColor3 = TEXT_ON, TextXAlignment = Enum.TextXAlignment.Left,
+		TextSize = 12, TextColor3 = TEXT_ON, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
 		Position = UDim2.fromOffset(leftX + 1, PAD), Size = UDim2.fromOffset(colW, TITLE_H),
 	}, page)
-	local aimBox = makeBox(leftX, PAD + TITLE_H, colW, fullH - TITLE_H, "AimBox")
+	local aimBox = makeBox(leftX, boxY, colW, boxH, "AimBox")
 	local aimBody = mk("Frame", {
 		Name = "AimBody", BackgroundTransparency = 1, BorderSizePixel = 0,
 		Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -16),
 	}, aimBox)
 
 	-- ---------------------------------------------------------
-	-- RIGHT: tabs "Silent" and "Trigger" on top of a shorter box
+	-- RIGHT: tabs "Silent" and "Trigger" on top of a box that is as tall as the left one
+	-- (the box starts 1px under the top of the tabs, so they join it)
 	-- ---------------------------------------------------------
-	local rightH = math.floor(fullH * RIGHT_FRACTION)
-	local bodyY = PAD + TAB_H - 1 -- the box starts 1px under the top of the tabs, so they join it
-	local rightBox = makeBox(rightX, bodyY, colW, rightH - TAB_H + 1, "TabBox")
-	rightBox.ZIndex = 1
+	local rightBox = makeBox(rightX, boxY, colW, boxH, "TabBox")
 
-	local pageW, pageH = colW - 16, rightH - TAB_H + 1 - 16
+	local pageW, pageH = colW - 16, boxH - 16
 	local TABS = {
 		{ name = "Silent", file = "tabs/combat/silent.lua" },
 		{ name = "Trigger", file = "tabs/combat/trigger.lua" },
@@ -112,14 +113,24 @@ function Module.build(page, ctx)
 	end
 
 	for i, info in ipairs(TABS) do
-		local button = mk("TextButton", {
-			Name = info.name, AutoButtonColor = false, Selectable = false, BorderSizePixel = 0,
-			BackgroundColor3 = Color3.fromRGB(255, 255, 255), Text = info.name, Font = Enum.Font.Gotham, TextSize = 12,
-			TextColor3 = TEXT_OFF, Position = UDim2.fromOffset(rightX + (i - 1) * (TAB_W + 2), PAD),
-			Size = UDim2.fromOffset(TAB_W, TAB_H), ZIndex = 3,
+		local tabPos, tabSize = UDim2.fromOffset(rightX + (i - 1) * (TAB_W + 2), PAD), UDim2.fromOffset(TAB_W, TAB_H)
+
+		-- the tab's face (gradient + outline) is its own frame BEHIND the button. A UIGradient tints the text of the
+		-- object it sits on too, so with the dark gradient on the button itself the text came out black.
+		local face = mk("Frame", {
+			Name = info.name .. "Face", BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+			Position = tabPos, Size = tabSize, ZIndex = 2,
 		}, page)
-		local tab = { button = button, gradient = mk("UIGradient", { Rotation = 90 }, button), over = false }
-		stroke(button)
+		local tab = { gradient = mk("UIGradient", { Rotation = 90 }, face), over = false }
+		stroke(face)
+
+		-- the button only carries the text ("Silent" / "Trigger")
+		local button = mk("TextButton", {
+			Name = info.name, AutoButtonColor = false, Selectable = false, BorderSizePixel = 0, BackgroundTransparency = 1,
+			Text = info.name, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = TEXT_OFF,
+			Position = tabPos, Size = tabSize, ZIndex = 5,
+		}, page)
+		tab.button = button
 		tabs[i] = tab
 
 		-- this tab's empty page (the module for it is built into it below)
