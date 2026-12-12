@@ -1103,14 +1103,24 @@ function Trigger.build(container, ctx)
 		paint()
 	end
 
+	-- the slider bar: a dark track with a visible outline and a light gradient fill (same look as the
+	-- gradient squares), tall enough to actually see. Returns track, fill.
+	local function makeSliderTrack(parent, props)
+		props.BackgroundColor3, props.BorderSizePixel = T.FACE_BOTTOM, 0
+		local track = mk("Frame", props, parent)
+		stroke(track, T.OUTLINE)
+		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
+		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
+		return track, fill
+	end
+
 	local function addSlider(parent, order, spec)
-		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, parent)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1 }, parent)
 		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.new(0.55, 0, 0, 14), Enum.Font.Gotham, 11, T.TEXT_IDLE)
 		local valLbl = text(row, "", UDim2.new(0.55, 0, 0, 0), UDim2.new(0.45, 0, 0, 14), Enum.Font.Gotham, 11, T.TEXT_HOVER,
 			Enum.TextXAlignment.Right)
-		local track = mk("Frame", { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 4), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0 }, row)
-		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.TEXT_ACTIVE, BorderSizePixel = 0 }, track)
-		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 11), Size = UDim2.new(1, 0, 0, 16) }, row)
+		local track, fill = makeSliderTrack(row, { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 8) })
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 12), Size = UDim2.new(1, 0, 0, 20) }, row)
 		local function refresh()
 			local v = api:Get(spec.key)
 			fill.Size = UDim2.new((v - spec.min) / (spec.max - spec.min), 0, 1, 0)
@@ -1142,9 +1152,8 @@ function Trigger.build(container, ctx)
 		text(row, spec.name, UDim2.fromOffset(20, 0), UDim2.fromOffset(52, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
 		local valLbl = text(row, "", UDim2.new(1, -70, 0, 0), UDim2.fromOffset(54, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
 			Enum.TextXAlignment.Center)
-		local track = mk("Frame", { BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0 }, row)
-		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.TEXT_ACTIVE, BorderSizePixel = 0 }, track)
-		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -6), Size = UDim2.new(1, 0, 0, 14) }, track)
+		local track, fill = makeSliderTrack(row, {})
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -5), Size = UDim2.new(1, 0, 0, 18) }, track)
 
 		local function refresh()
 			local v = api:Get(spec.key)
@@ -1207,13 +1216,13 @@ function Trigger.build(container, ctx)
 
 		local function layout()
 			if row.AbsoluteSize.X < 200 then
-				row.Size = UDim2.new(1, 0, 0, 32)
-				track.Position = UDim2.new(0, 20, 0, 26)
-				track.Size = UDim2.new(1, -20, 0, 2)
+				row.Size = UDim2.new(1, 0, 0, 34)
+				track.Position = UDim2.new(0, 20, 0, 23)
+				track.Size = UDim2.new(1, -20, 0, 8)
 			else
 				row.Size = UDim2.new(1, 0, 0, ROW_H)
-				track.Position = UDim2.new(0, 76, 0, 9)
-				track.Size = UDim2.new(1, -168, 0, 2)
+				track.Position = UDim2.new(0, 76, 0, 6)
+				track.Size = UDim2.new(1, -168, 0, 8)
 			end
 		end
 		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
