@@ -1436,8 +1436,8 @@ function Trigger.build(container, ctx)
 		nameLbl.ZIndex = 2
 
 		if row.dropdown then
-			nameLbl.Size = UDim2.new(1, -170, 1, 0)
-			makeDropdownBox(r, row.dropdown, 160)
+			nameLbl.Size = UDim2.new(1, -125, 1, 0)
+			makeDropdownBox(r, row.dropdown, 115)
 		end
 
 		local anchor = r   -- the key box / value label replaces this below
