@@ -8,10 +8,10 @@
 --   [ ] Require Tool                 the key box on the right: click it, press a key (Esc / Backspace clears)
 --   ...
 --
--- RIGHT-CLICK a row (or left-click a row that has no square) to open its panel: a small card that fades and
--- grows in next to the cursor. Triggerbot's panel has Hold / Toggle / Always, Fire Method, Hit Part and
--- Crosshair; the other panels hold their sliders. Close it with the tiny x, by clicking anywhere outside it,
--- or with Escape.
+-- RIGHT-CLICK a row (or left-click a row that has no square) to open its card: it fades and grows in next to the
+-- cursor. Triggerbot's card is only Hold / Toggle / Always, one under the other. Fire Method, Hit Part and Crosshair
+-- are rows of their own that open their options the same way; the other cards hold sliders. Close a card by
+-- clicking anywhere outside it, or with Escape.
 --
 -- Build signature (what the Hub calls): Trigger.build(page, ctx) -> { Api = triggerbot, Unload = fn }
 -- ctx (from the Hub): Make, Theme, Load, Width, Height, NoDragTag
@@ -929,17 +929,17 @@ end
 local SECTIONS = {
 	{ title = "triggerbot", rows = {
 		{ id = "trigger", title = "Triggerbot", switch = "Enabled", key = true, panel = {
-			chips = {
-				{ key = "Mode", name = "mode" },
-				{ key = "FireMethod", name = "fire method" },
-				{ key = "HitPart", name = "hit part" },
-				{ key = "CrosshairMode", name = "crosshair" },
-			} } },
+			chips = { { key = "Mode" } } } },
 		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
 		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay", panel = {
 			sliders = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } } },
 		{ id = "lead", title = "Auto Lead", switch = "AutoLead", panel = {
 			sliders = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } } },
+	} },
+	{ title = "options", rows = {
+		{ id = "fire", title = "Fire Method", show = "FireMethod", panel = { chips = { { key = "FireMethod" } } } },
+		{ id = "part", title = "Hit Part", show = "HitPart", panel = { chips = { { key = "HitPart" } } } },
+		{ id = "cross", title = "Crosshair", show = "CrosshairMode", panel = { chips = { { key = "CrosshairMode" } } } },
 	} },
 	{ title = "checks", rows = {
 		{ id = "team", title = "Team Check", switch = "TeamCheck" },
@@ -1070,36 +1070,40 @@ function Trigger.build(container, ctx)
 		end)
 	end
 
-	-- a row of buttons, one per option; the chosen one is lit
+	-- the value shown on the right of a row that only picks an option ("[Any]"); refreshed when it changes
+	local valueLabels = {}
+	local function refreshValues()
+		for key, lbl in pairs(valueLabels) do
+			lbl.Text = "[" .. tostring(api:Get(key)) .. "]"
+		end
+	end
+
+	-- the options one under the other; the chosen one is lit
 	local function addChips(parent, order, def)
 		local options = ENUMS[def.key]
-		local holder = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1 }, parent)
-		text(holder, def.name, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 12), Enum.Font.Gotham, 10, T.TEXT_IDLE)
-		local n = #options
-		local gap = 3
+		local holder = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, #options * 22 - 2), BackgroundTransparency = 1 }, parent)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, holder)
 		local btns = {}
 		local function paint()
 			local now = api:Get(def.key)
-			for i = 1, n do
+			for i = 1, #options do
 				local on = (options[i] == now)
-				local b = btns[i]
-				b.face.BackgroundTransparency = on and 0 or 1
-				b.line.Color = on and T.OUTLINE or T.INNER_LINE
-				b.btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
+				btns[i].face.BackgroundTransparency = on and 0 or 1
+				btns[i].line.Transparency = on and 0 or 1
+				btns[i].btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
 			end
 		end
-		for i = 1, n do
+		for i = 1, #options do
 			local face = mk("Frame", {
-				Position = UDim2.new((i - 1) / n, (i - 1) == 0 and 0 or gap / 2, 0, 15),
-				Size = UDim2.new(1 / n, (i == 1 or i == n) and -gap / 2 or -gap, 0, 20),
-				BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+				LayoutOrder = i, Size = UDim2.new(1, 0, 0, 20), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
 			}, holder)
 			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.FACE_TOP, T.FACE_BOTTOM) }, face)
-			local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, face)
+			local line = mk("UIStroke", { Color = T.OUTLINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, face)
 			local btn = mk("TextButton", {
 				Text = options[i], BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false,
-				Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.TEXT_IDLE,
+				Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left,
 			}, face)
+			mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, btn)
 			btns[i] = { face = face, line = line, btn = btn }
 			btn.MouseEnter:Connect(function()
 				if api:Get(def.key) ~= options[i] then
@@ -1110,6 +1114,7 @@ function Trigger.build(container, ctx)
 			btn.Activated:Connect(function()
 				api:Set(def.key, options[i])
 				paint()
+				refreshValues()
 			end)
 		end
 		paint()
@@ -1163,26 +1168,14 @@ function Trigger.build(container, ctx)
 		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 10) }, frame)
 		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, frame)
 
-		-- title + the tiny x
-		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, frame)
-		text(head, row.title, UDim2.fromOffset(0, 0), UDim2.new(1, -20, 1, 0), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
-		local x = mk("TextButton", {
-			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(16, 16),
-			BackgroundTransparency = 1, AutoButtonColor = false, Text = "x", Font = Enum.Font.Gotham, TextSize = 12,
-			TextColor3 = T.TEXT_IDLE,
-		}, head)
-		x.MouseEnter:Connect(function()
-			tw(x, FAST, { TextColor3 = T.TEXT_ACTIVE })
-		end)
-		x.MouseLeave:Connect(function()
-			tw(x, FAST, { TextColor3 = T.TEXT_IDLE })
-		end)
-		x.Activated:Connect(function()
-			closePop(false)
-		end)
-		mk("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, frame)
-
-		local n = 2
+		local n = 0
+		if row.panel.sliders then
+			n = n + 1
+			local title = text(frame, row.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 16), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
+			title.LayoutOrder = n
+			n = n + 1
+			mk("Frame", { LayoutOrder = n, Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, frame)
+		end
 		if row.panel.chips then
 			for i = 1, #row.panel.chips do
 				n = n + 1
@@ -1379,8 +1372,15 @@ function Trigger.build(container, ctx)
 			bindRight(k)
 		elseif row.panel and not row.switch then
 			-- a row that only opens a card shows a tiny hint on the right
-			local hint = text(r, "[...]", UDim2.new(1, -40, 0, 0), UDim2.fromOffset(40, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
+			local shownText = "[...]"
+			if row.show then
+				shownText = "[" .. tostring(api:Get(row.show)) .. "]"
+			end
+			local hint = text(r, shownText, UDim2.new(1, -110, 0, 0), UDim2.fromOffset(110, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
 			hint.ZIndex = 2
+			if row.show then
+				valueLabels[row.show] = hint
+			end
 		end
 
 		hit.MouseEnter:Connect(function()
