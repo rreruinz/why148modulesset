@@ -2,10 +2,11 @@
 -- Roblox Lua. Built into the "Combat" tab of the main panel by hub_panels.lua.
 --
 -- Two backgrounds on top of the dots, both dark with a soft gradient (slightly lighter at the top,
--- darker toward the bottom). Nothing is inside them yet. Both start at the same height and end at the
--- same height (the bottom of the page), so they are exactly as tall as each other:
+-- darker toward the bottom). Nothing is inside them yet. The top of the left box and the top of the right
+-- side's tabs are at the same height, and both end at the bottom of the page, so the right side (tabs +
+-- background together) is exactly as tall as the left box:
 --   * LEFT:  "Aim"
---   * RIGHT: two tabs, "Silent" and "Trigger". Their pages are built from
+--   * RIGHT: two tabs, "Silent" and "Trigger", joined to the background under them. Their pages are built from
 --     tabs/combat/silent.lua and tabs/combat/trigger.lua (downloaded from the same repo).
 --
 -- hub_panels.lua calls  build(page, ctx)  once. ctx = { Make, Theme, Load, Width, Height }
@@ -23,9 +24,7 @@ function Module.build(page, ctx)
 
 	local PAD, GAP = 10, 10 -- space around the boxes / between the two columns
 	local TAB_H, TAB_W = 22, 64 -- the Silent / Trigger tabs
-	-- the "Aim" title row is as tall as the tabs (minus the 1px the tabs overlap the box), so the left box
-	-- and the right box start at exactly the same height
-	local TITLE_H = TAB_H - 1
+	local TITLE_H = 16 -- room above the "Aim" box for its title
 
 	-- box look: lighter at the top, darker at the bottom (keep the difference small)
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
@@ -57,7 +56,7 @@ function Module.build(page, ctx)
 
 	local colW = math.floor((ctx.Width - PAD * 2 - GAP) / 2)
 	local fullH = ctx.Height - PAD * 2 -- the height of a whole column (title / tabs row + box)
-	local boxY, boxH = PAD + TITLE_H, fullH - TITLE_H -- where BOTH boxes start, and how tall BOTH are
+	local boxY, boxH = PAD + TITLE_H, fullH - TITLE_H -- the left box; the right side (tabs + background) uses the same top and height
 	local leftX, rightX = PAD, PAD + colW + GAP
 
 	-- ---------------------------------------------------------
@@ -75,12 +74,15 @@ function Module.build(page, ctx)
 	}, aimBox)
 
 	-- ---------------------------------------------------------
-	-- RIGHT: tabs "Silent" and "Trigger" on top of a box that is as tall as the left one
-	-- (the box starts 1px under the top of the tabs, so they join it)
+	-- RIGHT: tabs "Silent" and "Trigger" on top of the background. The tabs' height is part of the right side:
+	-- the tabs start at the top of the left box, the background starts 1px under the top of the tabs (so they
+	-- join it) and both end at the bottom of the left box.
 	-- ---------------------------------------------------------
-	local rightBox = makeBox(rightX, boxY, colW, boxH, "TabBox")
+	local rightBoxY = boxY + TAB_H - 1
+	local rightBoxH = boxH - (TAB_H - 1)
+	local rightBox = makeBox(rightX, rightBoxY, colW, rightBoxH, "TabBox")
 
-	local pageW, pageH = colW - 16, boxH - 16
+	local pageW, pageH = colW - 16, rightBoxH - 16
 	local TABS = {
 		{ name = "Silent", file = "tabs/combat/silent.lua" },
 		{ name = "Trigger", file = "tabs/combat/trigger.lua" },
@@ -93,7 +95,7 @@ function Module.build(page, ctx)
 	local joint = mk("Frame", {
 		Name = "Joint", BackgroundColor3 = BOX_TOP, BorderSizePixel = 0, ZIndex = 4,
 		Size = UDim2.fromOffset(TAB_W, 2),
-		Position = UDim2.fromOffset(rightX, PAD + TAB_H - 1),
+		Position = UDim2.fromOffset(rightX, rightBoxY),
 	}, page)
 
 	local function paintTabs(animate)
@@ -109,11 +111,11 @@ function Module.build(page, ctx)
 			end
 			bodies[i].Visible = active
 		end
-		joint.Position = UDim2.fromOffset(rightX + (current - 1) * (TAB_W + 2), PAD + TAB_H - 1)
+		joint.Position = UDim2.fromOffset(rightX + (current - 1) * (TAB_W + 2), rightBoxY)
 	end
 
 	for i, info in ipairs(TABS) do
-		local tabPos, tabSize = UDim2.fromOffset(rightX + (i - 1) * (TAB_W + 2), PAD), UDim2.fromOffset(TAB_W, TAB_H)
+		local tabPos, tabSize = UDim2.fromOffset(rightX + (i - 1) * (TAB_W + 2), boxY), UDim2.fromOffset(TAB_W, TAB_H)
 
 		-- the tab's face (gradient + outline) is its own frame BEHIND the button. A UIGradient tints the text of the
 		-- object it sits on too, so with the dark gradient on the button itself the text came out black.
