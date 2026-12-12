@@ -10,6 +10,8 @@
 --   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
 --     the box), so the first pop-out never grows or changes size.
 --   * Fire Method / Hit Part / Crosshair hold a vertical list of options, the other pop-outs hold sliders.
+-- While a pop-out (or a drop-down) is open, everything behind it is locked: no hover, no highlight, no clicks,
+-- until you close it. Clicking anywhere outside closes it, so a click on a row only closes the pop-out.
 -- Click outside to close: a click outside the drop-down closes only the drop-down, a click outside everything
 -- closes both. Escape closes the drop-down first, then the pop-out.
 --
@@ -872,6 +874,13 @@ function Trigger.build(container, ctx)
 	-- content. A drop-down opens its OWN float, so the row's pop-out never changes size.
 	---------------------------------------------------------------------
 	local function newFloat(anchor, w, z, pad, gap)
+		-- a transparent full-screen button right under the float: while the float is open nothing behind it
+		-- can be hovered, clicked, dragged or highlighted. It is removed the moment the float closes.
+		local blocker = mk("TextButton", {
+			Name = "Blocker", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), ZIndex = z - 5, Active = true,
+		}, screenGui)
+		CollectionService:AddTag(blocker, ctx.NoDragTag)
 		local outer = mk("CanvasGroup", {
 			Name = "Float", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
 			Size = UDim2.fromOffset(w, 0), GroupTransparency = 1, ZIndex = z, Active = true,
@@ -883,7 +892,7 @@ function Trigger.build(container, ctx)
 			PaddingLeft = UDim.new(0, pad), PaddingRight = UDim.new(0, pad), PaddingTop = UDim.new(0, pad), PaddingBottom = UDim.new(0, pad),
 		}, inner)
 		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap) }, inner)
-		return { outer = outer, inner = inner, anchor = anchor, w = w }
+		return { outer = outer, inner = inner, anchor = anchor, w = w, blocker = blocker }
 	end
 
 	local function placeFloat(f)
@@ -898,6 +907,9 @@ function Trigger.build(container, ctx)
 	end
 
 	local function killFloat(f)
+		pcall(function()
+			f.blocker:Destroy()
+		end)
 		tw(f.outer, CLOSE, { Size = UDim2.fromOffset(f.w, 0), GroupTransparency = 1 })
 		task.delay(CLOSE.Time + 0.03, function()
 			pcall(function()
@@ -956,8 +968,8 @@ function Trigger.build(container, ctx)
 		local t = input.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch then
 			local p = pressPoint(input)
-			local inDrop = drop ~= nil and (inRect(drop.outer, p) or inRect(drop.anchor, p))
-			local inPanel = panel ~= nil and (inRect(panel.outer, p) or inRect(panel.anchor, p))
+			local inDrop = drop ~= nil and inRect(drop.outer, p)
+			local inPanel = panel ~= nil and inRect(panel.outer, p)
 			if drop and not inDrop then
 				closeDrop()
 			end
