@@ -1,12 +1,17 @@
 -- trigger.lua  (tabs/combat page, built by combat.lua inside the Hub)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- The engine (createTriggerbot) is unchanged. The UI is a single scrolling list of compact rows built
--- with the Hub's own theme (ctx.Theme: PANEL_BG, OUTLINE, INNER_LINE, TEXT_ACTIVE/IDLE/HOVER, FACE_TOP/BOTTOM),
--- so it looks like the rest of the Hub instead of carrying its own colors and panel chrome.
+-- The engine (createTriggerbot) is unchanged. The page is a short list in the Hub's own theme:
 --
--- Every row is:  name ........ [key] [mode v] [switch]     (key / mode only on rows that have them)
--- and, right under it when it has any: a line of drop-downs and sliders.
+--   triggerbot                       a small header with a thin line under it
+--   [#] Triggerbot          [None]   [#] = square gradient button (click to turn on / off)
+--   [ ] Require Tool                 the key box on the right: click it, press a key (Esc / Backspace clears)
+--   ...
+--
+-- RIGHT-CLICK a row (or left-click a row that has no square) to open its panel: a small card that fades and
+-- grows in next to the cursor. Triggerbot's panel has Hold / Toggle / Always, Fire Method, Hit Part and
+-- Crosshair; the other panels hold their sliders. Close it with the tiny x, by clicking anywhere outside it,
+-- or with Escape.
 --
 -- Build signature (what the Hub calls): Trigger.build(page, ctx) -> { Api = triggerbot, Unload = fn }
 -- ctx (from the Hub): Make, Theme, Load, Width, Height, NoDragTag
@@ -906,10 +911,7 @@ local function createTriggerbot(userOpts)
 end
 
 ---------------------------------------------------------------------
--- THE PAGE: one scrolling list of compact rows, styled with the Hub's own theme colors.
---   name ........ [key] [mode v] (switch)     then, if the row has any, a line of drop-downs / sliders
--- Order: Triggerbot, Require Tool, Delay, Random Delay, Team / Forcefield / Health / Knocked Check,
---        Distance, Auto Lead, Detection.
+-- THE PAGE
 ---------------------------------------------------------------------
 local Trigger = {}
 
@@ -923,25 +925,39 @@ local function sl(key, name, step, fmt)
 	return { key = key, name = name, step = step, fmt = fmt, min = RANGES[key][1], max = RANGES[key][2] }
 end
 
-local ROWS = {
-	{ id = "trigger", title = "Triggerbot", switch = "Enabled", keybind = true, mode = true,
-		enums = { { key = "FireMethod", name = "Fire" }, { key = "HitPart", name = "Part" }, { key = "CrosshairMode", name = "Crosshair" } } },
-	{ id = "tool", title = "Require Tool", switch = "RequireTool" },
-	{ id = "delay", title = "Delay",
-		sliders = { sl("DelayMs", "Delay", 5, "%d ms"), sl("ReleaseMs", "Release", 5, "%d ms"),
-			sl("CooldownMs", "Cooldown", 10, "%d ms"), sl("GraceMs", "Grace", 5, "%d ms") } },
-	{ id = "rdelay", title = "Random Delay", switch = "RandomDelay",
-		sliders = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } },
-	{ id = "team", title = "Team Check", switch = "TeamCheck" },
-	{ id = "ff", title = "Forcefield Check", switch = "ForceFieldCheck" },
-	{ id = "health", title = "Health Check", switch = "HealthCheck", sliders = { sl("MinHealth", "Min Health", 1, "%d") } },
-	{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck" },
-	{ id = "dist", title = "Distance", sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
-	{ id = "lead", title = "Auto Lead", switch = "AutoLead",
-		sliders = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } },
-	{ id = "detect", title = "Detection",
-		sliders = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"), sl("RingRays", "Ring Rays", 1, "%d"),
-			sl("LosRays", "Line Rays", 1, "%d"), sl("MaxCandidates", "Targets", 1, "%d") } },
+-- switch = the setting the square turns on / off. key = shows the key box. panel = what the right-click card holds.
+local SECTIONS = {
+	{ title = "triggerbot", rows = {
+		{ id = "trigger", title = "Triggerbot", switch = "Enabled", key = true, panel = {
+			chips = {
+				{ key = "Mode", name = "mode" },
+				{ key = "FireMethod", name = "fire method" },
+				{ key = "HitPart", name = "hit part" },
+				{ key = "CrosshairMode", name = "crosshair" },
+			} } },
+		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
+		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay", panel = {
+			sliders = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } } },
+		{ id = "lead", title = "Auto Lead", switch = "AutoLead", panel = {
+			sliders = { sl("LeadMs", "Lead", 5, "%d ms"), sl("MaxLeadStuds", "Max Lead", 1, "%d") } } },
+	} },
+	{ title = "checks", rows = {
+		{ id = "team", title = "Team Check", switch = "TeamCheck" },
+		{ id = "ff", title = "Forcefield Check", switch = "ForceFieldCheck" },
+		{ id = "health", title = "Health Check", switch = "HealthCheck", panel = {
+			sliders = { sl("MinHealth", "Min Health", 1, "%d") } } },
+		{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck" },
+	} },
+	{ title = "tuning", rows = {
+		{ id = "delay", title = "Delay", panel = {
+			sliders = { sl("DelayMs", "Delay", 5, "%d ms"), sl("ReleaseMs", "Release", 5, "%d ms"),
+				sl("CooldownMs", "Cooldown", 10, "%d ms"), sl("GraceMs", "Grace", 5, "%d ms") } } },
+		{ id = "dist", title = "Distance", panel = {
+			sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } } },
+		{ id = "detect", title = "Detection", panel = {
+			sliders = { sl("HitboxPx", "Hitbox", 1, "%d px"), sl("Rings", "Rings", 1, "%d"), sl("RingRays", "Ring Rays", 1, "%d"),
+				sl("LosRays", "Line Rays", 1, "%d"), sl("MaxCandidates", "Targets", 1, "%d") } } },
+	} },
 }
 
 function Trigger.build(container, ctx)
@@ -949,13 +965,22 @@ function Trigger.build(container, ctx)
 	local mk = ctx.Make
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
+	local GuiService = game:GetService("GuiService")
 	local CollectionService = game:GetService("CollectionService")
 
-	local ROW_H, GAP, PAD = 24, 8, 10
+	local ROW_H = 20
+	local POP_W = 214
 	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local OPEN = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local CLOSE = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	local POP_FROM = 0.92
+
 	local running = true
 	local conns = {}
-	local listening = nil
+	local listening = nil   -- the key box that waits for a key
+
+	-- the cards are drawn in the ScreenGui, so the panel's clipping can never cut them off
+	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
 
 	-- a second copy from an older run is stopped first
 	local okEnv, env = pcall(getgenv)
@@ -972,6 +997,45 @@ function Trigger.build(container, ctx)
 		env.Y1_TRIGGERBOT = api
 	end
 
+	local function tw(obj, info, props)
+		TweenService:Create(obj, info, props):Play()
+	end
+
+	local function text(parent, str, pos, size, font, ts, color, align)
+		return mk("TextLabel", {
+			BackgroundTransparency = 1, BorderSizePixel = 0, Position = pos, Size = size, Font = font,
+			Text = str, TextSize = ts, TextColor3 = color, TextXAlignment = align or Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, parent)
+	end
+
+	-- the same point as AbsolutePosition uses (the Hub's ScreenGui does not ignore the top bar)
+	local function pressPoint(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			return Vector2.new(input.Position.X, input.Position.Y)
+		end
+		return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+	end
+
+	local function insideRect(obj, p)
+		local a, s = obj.AbsolutePosition, obj.AbsoluteSize
+		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
+	end
+
+	local function shown(obj)   -- false while the tab / panel holding this page is hidden
+		local o = obj
+		while o and o ~= screenGui do
+			if o:IsA("GuiObject") and not o.Visible then
+				return false
+			end
+			o = o.Parent
+		end
+		return true
+	end
+
+	---------------------------------------------------------------------
+	-- the list
+	---------------------------------------------------------------------
 	local list = mk("ScrollingFrame", {
 		Name = "TriggerList", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 		ScrollBarThickness = 3, ScrollBarImageColor3 = T.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -979,129 +1043,86 @@ function Trigger.build(container, ctx)
 		ElasticBehavior = Enum.ElasticBehavior.Never,
 	}, container)
 	CollectionService:AddTag(list, ctx.NoDragTag)
-	mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, GAP) }, list)
+	mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, list)
 	mk("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 2) }, list)
 
-	-- a flat face with the outline / hover look every control in this file shares
-	local function face(parent, w, h)
-		local f = mk("Frame", { BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, Size = UDim2.fromOffset(w, h) }, parent)
-		local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, f)
-		return f, line
-	end
-
-	local function btnHover(btn, line)
-		btn.MouseEnter:Connect(function()
-			TweenService:Create(line, FAST, { Color = T.OUTLINE }):Play()
-		end)
-		btn.MouseLeave:Connect(function()
-			TweenService:Create(line, FAST, { Color = T.INNER_LINE }):Play()
-		end)
-	end
-
 	---------------------------------------------------------------------
-	-- small controls
+	-- the right-click card
 	---------------------------------------------------------------------
-	local function makeSwitch(parent, x, on, onChange)
-		local track = mk("Frame", {
-			Position = UDim2.new(1, x, 0.5, -9), Size = UDim2.fromOffset(32, 18),
-			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0,
-		}, parent)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, track)
-		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1 }, track)
-		local knob = mk("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 2, 0.5, 0), Size = UDim2.fromOffset(14, 14),
-			BackgroundColor3 = T.TEXT_IDLE, BorderSizePixel = 0,
-		}, track)
-		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
-		local btn = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, track)
-		local function paint(animate)
-			local pos = on and UDim2.new(1, -16, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)
-			local color = on and T.TEXT_ACTIVE or T.TEXT_IDLE
-			if animate then
-				TweenService:Create(knob, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = pos, BackgroundColor3 = color }):Play()
-			else
-				knob.Position, knob.BackgroundColor3 = pos, color
-			end
-		end
-		paint(false)
-		btn.Activated:Connect(function()
-			on = not on
-			paint(true)
-			onChange(on)
-		end)
-		return track
-	end
-
-	-- a boxed drop-down; the list opens below it and pushes nothing (it floats over the row under it)
-	local function makeDropdown(parent, x, w, options, getValue, setValue)
-		local btn, line = face(parent, w, ROW_H - 6)
-		btn.Position = UDim2.new(1, x, 0.5, -(ROW_H - 6) / 2)
-		local clickBtn = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 2 }, btn)
-		local valLbl = mk("TextLabel", {
-			BackgroundTransparency = 1, Position = UDim2.fromOffset(6, 0), Size = UDim2.new(1, -10, 1, 0),
-			Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = T.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd, Text = tostring(getValue()),
-		}, btn)
-		btnHover(clickBtn, line)
-
-		local open, list2 = false, nil
-		local function close()
-			open = false
-			if list2 then
-				list2:Destroy()
-				list2 = nil
-			end
-		end
-		clickBtn.Activated:Connect(function()
-			if open then
-				close()
-				return
-			end
-			open = true
-			list2 = mk("Frame", {
-				Name = "Opts", ZIndex = 50, BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
-				Position = UDim2.new(0, 0, 1, 2), Size = UDim2.fromOffset(w, #options * 20 + 4),
-			}, btn)
-			CollectionService:AddTag(list2, ctx.NoDragTag)
-			mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1 }, list2)
-			for i, opt in ipairs(options) do
-				local ob = mk("TextButton", {
-					Position = UDim2.fromOffset(2, 2 + (i - 1) * 20), Size = UDim2.new(1, -4, 0, 18),
-					BackgroundTransparency = 1, AutoButtonColor = false, Font = Enum.Font.Gotham, TextSize = 11,
-					TextColor3 = (opt == getValue()) and T.TEXT_ACTIVE or T.TEXT_IDLE, Text = opt,
-				}, list2)
-				ob.MouseEnter:Connect(function()
-					ob.TextColor3 = T.TEXT_HOVER
-				end)
-				ob.MouseLeave:Connect(function()
-					ob.TextColor3 = (opt == getValue()) and T.TEXT_ACTIVE or T.TEXT_IDLE
-				end)
-				ob.Activated:Connect(function()
-					setValue(opt)
-					valLbl.Text = tostring(opt)
-					close()
-				end)
-			end
-		end)
-		return btn
-	end
-
-	-- a slider on its own row: name, value, a thin filled bar
+	local pop = nil          -- { frame, scale, id }
+	local lastClose = { id = nil, t = 0 }
 	local dragSlider = nil
-	local function makeSlider(parent, order, spec)
-		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, parent)
-		mk("TextLabel", {
-			BackgroundTransparency = 1, Size = UDim2.new(0.55, 0, 0, 14), Font = Enum.Font.Gotham, TextSize = 11,
-			TextColor3 = T.TEXT_IDLE, TextXAlignment = Enum.TextXAlignment.Left, Text = spec.name,
-		}, row)
-		local valLbl = mk("TextLabel", {
-			BackgroundTransparency = 1, Position = UDim2.new(0.55, 0, 0, 0), Size = UDim2.new(0.45, 0, 0, 14),
-			Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = T.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Right,
-		}, row)
+
+	local function closePop(byOutside)
+		if not pop then
+			return
+		end
+		local p = pop
+		pop = nil
+		dragSlider = nil
+		if byOutside then
+			lastClose = { id = p.id, t = os.clock() }
+		end
+		tw(p.frame, CLOSE, { GroupTransparency = 1 })
+		tw(p.scale, CLOSE, { Scale = POP_FROM })
+		task.delay(CLOSE.Time + 0.03, function()
+			p.frame:Destroy()
+		end)
+	end
+
+	-- a row of buttons, one per option; the chosen one is lit
+	local function addChips(parent, order, def)
+		local options = ENUMS[def.key]
+		local holder = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1 }, parent)
+		text(holder, def.name, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 12), Enum.Font.Gotham, 10, T.TEXT_IDLE)
+		local n = #options
+		local gap = 3
+		local btns = {}
+		local function paint()
+			local now = api:Get(def.key)
+			for i = 1, n do
+				local on = (options[i] == now)
+				local b = btns[i]
+				b.face.BackgroundTransparency = on and 0 or 1
+				b.line.Color = on and T.OUTLINE or T.INNER_LINE
+				b.btn.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
+			end
+		end
+		for i = 1, n do
+			local face = mk("Frame", {
+				Position = UDim2.new((i - 1) / n, (i - 1) == 0 and 0 or gap / 2, 0, 15),
+				Size = UDim2.new(1 / n, (i == 1 or i == n) and -gap / 2 or -gap, 0, 20),
+				BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+			}, holder)
+			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.FACE_TOP, T.FACE_BOTTOM) }, face)
+			local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, face)
+			local btn = mk("TextButton", {
+				Text = options[i], BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), AutoButtonColor = false,
+				Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.TEXT_IDLE,
+			}, face)
+			btns[i] = { face = face, line = line, btn = btn }
+			btn.MouseEnter:Connect(function()
+				if api:Get(def.key) ~= options[i] then
+					btn.TextColor3 = T.TEXT_HOVER
+				end
+			end)
+			btn.MouseLeave:Connect(paint)
+			btn.Activated:Connect(function()
+				api:Set(def.key, options[i])
+				paint()
+			end)
+		end
+		paint()
+	end
+
+	local function addSlider(parent, order, spec)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, parent)
+		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.new(0.55, 0, 0, 14), Enum.Font.Gotham, 11, T.TEXT_IDLE)
+		local valLbl = text(row, "", UDim2.new(0.55, 0, 0, 0), UDim2.new(0.45, 0, 0, 14), Enum.Font.Gotham, 11, T.TEXT_HOVER,
+			Enum.TextXAlignment.Right)
 		local track = mk("Frame", { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 4), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0 }, row)
 		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.TEXT_ACTIVE, BorderSizePixel = 0 }, track)
-		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 12), Size = UDim2.new(1, 0, 0, 16) }, row)
-
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 11), Size = UDim2.new(1, 0, 0, 16) }, row)
 		local function refresh()
 			local v = api:Get(spec.key)
 			fill.Size = UDim2.new((v - spec.min) / (spec.max - spec.min), 0, 1, 0)
@@ -1125,6 +1146,93 @@ function Trigger.build(container, ctx)
 		end)
 		refresh()
 	end
+
+	local function openPop(row, at)
+		-- the click that just closed this card from outside must not open it again
+		if lastClose.id == row.id and os.clock() - lastClose.t < 0.25 then
+			return
+		end
+		closePop(false)
+
+		local frame = mk("CanvasGroup", {
+			Name = "TriggerCard", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, Size = UDim2.fromOffset(POP_W, 0),
+			AutomaticSize = Enum.AutomaticSize.Y, GroupTransparency = 1, ZIndex = 60, Active = true,
+		}, screenGui)
+		local scale = mk("UIScale", { Scale = POP_FROM }, frame)
+		mk("UIStroke", { Color = T.OUTLINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, frame)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 10) }, frame)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, frame)
+
+		-- title + the tiny x
+		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, frame)
+		text(head, row.title, UDim2.fromOffset(0, 0), UDim2.new(1, -20, 1, 0), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
+		local x = mk("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(16, 16),
+			BackgroundTransparency = 1, AutoButtonColor = false, Text = "x", Font = Enum.Font.Gotham, TextSize = 12,
+			TextColor3 = T.TEXT_IDLE,
+		}, head)
+		x.MouseEnter:Connect(function()
+			tw(x, FAST, { TextColor3 = T.TEXT_ACTIVE })
+		end)
+		x.MouseLeave:Connect(function()
+			tw(x, FAST, { TextColor3 = T.TEXT_IDLE })
+		end)
+		x.Activated:Connect(function()
+			closePop(false)
+		end)
+		mk("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, frame)
+
+		local n = 2
+		if row.panel.chips then
+			for i = 1, #row.panel.chips do
+				n = n + 1
+				addChips(frame, n, row.panel.chips[i])
+			end
+		end
+		if row.panel.sliders then
+			for i = 1, #row.panel.sliders do
+				n = n + 1
+				addSlider(frame, n, row.panel.sliders[i])
+			end
+		end
+
+		-- placed at the cursor, kept on screen (re-checked once the card has its real height)
+		local function place()
+			local vp = screenGui.AbsoluteSize
+			local sc = math.max(scale.Scale, 0.01)
+			local w, h = frame.AbsoluteSize.X / sc, frame.AbsoluteSize.Y / sc
+			local px = math.clamp(at.X, 4, math.max(4, vp.X - w - 4))
+			local py = math.clamp(at.Y, 4, math.max(4, vp.Y - h - 4))
+			frame.Position = UDim2.fromOffset(math.floor(px), math.floor(py))
+		end
+		place()
+		frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(place)
+
+		pop = { frame = frame, scale = scale, id = row.id }
+		tw(frame, OPEN, { GroupTransparency = 0 })
+		tw(scale, OPEN, { Scale = 1 })
+	end
+
+	-- clicking anywhere outside the card closes it; so does Escape, and hiding the tab / panel
+	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
+		if not running then
+			return
+		end
+		local t = input.UserInputType
+		if pop and (t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch) then
+			if not insideRect(pop.frame, pressPoint(input)) then
+				closePop(true)
+			end
+		end
+		if pop and t == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape and not listening then
+			closePop(false)
+		end
+	end)
+	conns[#conns + 1] = game:GetService("RunService").RenderStepped:Connect(function()
+		if pop and not shown(list) then
+			closePop(false)
+		end
+	end)
 	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
 		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			dragSlider(input.Position.X)
@@ -1137,47 +1245,17 @@ function Trigger.build(container, ctx)
 	end)
 
 	---------------------------------------------------------------------
-	-- key box: "None" until set, click it then press a key (Escape / Backspace clears, Mouse 2 / 3 work too)
+	-- key box: "[None]" until set; click it, then press a key (Escape / Backspace clears, Mouse 2 / 3 work too)
 	---------------------------------------------------------------------
-	local function keyLabel()
+	local function keyText()
 		local k = api:Get("Key")
 		if k == nil or k == Enum.KeyCode.Unknown then
-			return "None"
+			return "[None]"
 		end
 		if k.EnumType == Enum.KeyCode then
-			return KEY_SHORT[k.Name] or k.Name
+			return "[" .. (KEY_SHORT[k.Name] or k.Name) .. "]"
 		end
-		if k == Enum.UserInputType.MouseButton1 then
-			return "M1"
-		elseif k == Enum.UserInputType.MouseButton2 then
-			return "M2"
-		elseif k == Enum.UserInputType.MouseButton3 then
-			return "M3"
-		end
-		return k.Name
-	end
-
-	local function makeKeyBox(parent, x, w)
-		local btn, line = face(parent, w, ROW_H - 6)
-		btn.Position = UDim2.new(1, x, 0.5, -(ROW_H - 6) / 2)
-		local click = mk("TextButton", {
-			Text = keyLabel(), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Font = Enum.Font.Gotham,
-			TextSize = 11, TextColor3 = T.TEXT_HOVER, AutoButtonColor = false,
-		}, btn)
-		btnHover(click, line)
-		click.Activated:Connect(function()
-			if listening == click then
-				listening = nil
-				click.Text = keyLabel()
-				return
-			end
-			if listening then
-				listening.Text = keyLabel()
-			end
-			listening = click
-			click.Text = "..."
-		end)
-		return click
+		return "[" .. string.gsub(k.Name, "Button", "") .. "]"
 	end
 
 	conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
@@ -1201,64 +1279,135 @@ function Trigger.build(container, ctx)
 		local btn = listening
 		listening = nil
 		api:Set("Key", value)
-		btn.Text = keyLabel()
+		btn.Text = keyText()
+		btn.TextColor3 = (value == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER
 	end)
 
 	---------------------------------------------------------------------
-	-- one row per feature
+	-- rows
 	---------------------------------------------------------------------
-	for order, def in ipairs(ROWS) do
-		local sec = mk("Frame", {
-			Name = def.id, LayoutOrder = order, Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
+	local function buildRow(parent, order, row)
+		local r = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
+
+		-- the whole row: right-click opens the card (left-click too when the row has no square)
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1), ZIndex = 1 }, r)
+		local labelX = row.switch and 20 or 0
+		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		nameLbl.ZIndex = 2
+
+		local function open()
+			if row.panel then
+				local p = pressPoint({ UserInputType = Enum.UserInputType.MouseButton2, Position = Vector3.new() })
+				openPop(row, Vector2.new(p.X + 6, p.Y + 6))
+			end
+		end
+		local function bindRight(btn)
+			btn.MouseButton2Click:Connect(open)
+		end
+		bindRight(hit)
+		if not row.switch and row.panel then
+			hit.MouseButton1Click:Connect(open)
+		end
+
+		-- the square gradient button
+		local on = row.switch and api:Get(row.switch) and true or false
+		if row.switch then
+			local box = mk("TextButton", {
+				AutoButtonColor = false, Text = "", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+				Size = UDim2.fromOffset(12, 12), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 2,
+			}, r)
+			local line = mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+			local fill = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3 }, box)
+			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
+			local function paint()
+				tw(fill, FAST, { BackgroundTransparency = on and 0 or 1 })
+				tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
+				tw(nameLbl, FAST, { TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE })
+			end
+			if on then
+				fill.BackgroundTransparency = 0
+				line.Color = T.OUTLINE
+				nameLbl.TextColor3 = T.TEXT_ACTIVE
+			end
+			box.MouseEnter:Connect(function()
+				if not on then
+					tw(line, FAST, { Color = T.OUTLINE })
+				end
+			end)
+			box.MouseLeave:Connect(function()
+				tw(line, FAST, { Color = on and T.OUTLINE or T.INNER_LINE })
+			end)
+			box.Activated:Connect(function()
+				on = not on
+				api:Set(row.switch, on)
+				paint()
+			end)
+			bindRight(box)
+		end
+
+		-- the key on the right
+		if row.key then
+			local k = mk("TextButton", {
+				AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+				Size = UDim2.fromOffset(70, ROW_H), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 12,
+				Text = keyText(), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2,
+				TextColor3 = (api:Get("Key") == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER,
+			}, r)
+			k.MouseEnter:Connect(function()
+				if listening ~= k then
+					k.TextColor3 = T.TEXT_ACTIVE
+				end
+			end)
+			k.MouseLeave:Connect(function()
+				if listening ~= k then
+					k.TextColor3 = (api:Get("Key") == Enum.KeyCode.Unknown) and T.TEXT_IDLE or T.TEXT_HOVER
+				end
+			end)
+			k.Activated:Connect(function()
+				if listening == k then
+					listening = nil
+					k.Text = keyText()
+					return
+				end
+				if listening then
+					listening.Text = keyText()
+				end
+				listening = k
+				k.Text = "[...]"
+				k.TextColor3 = T.TEXT_ACTIVE
+			end)
+			bindRight(k)
+		elseif row.panel and not row.switch then
+			-- a row that only opens a card shows a tiny hint on the right
+			local hint = text(r, "[...]", UDim2.new(1, -40, 0, 0), UDim2.fromOffset(40, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
+			hint.ZIndex = 2
+		end
+
+		hit.MouseEnter:Connect(function()
+			if not on then
+				tw(nameLbl, FAST, { TextColor3 = T.TEXT_HOVER })
+			end
+		end)
+		hit.MouseLeave:Connect(function()
+			tw(nameLbl, FAST, { TextColor3 = (on or (not row.switch and false)) and T.TEXT_ACTIVE or T.TEXT_IDLE })
+		end)
+	end
+
+	for si, sec in ipairs(SECTIONS) do
+		local box = mk("Frame", {
+			Name = sec.title, LayoutOrder = si, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0,
 		}, list)
-		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, sec)
-		mk("UIPadding", { PaddingLeft = UDim.new(0, PAD), PaddingRight = UDim.new(0, PAD), PaddingTop = UDim.new(0, PAD), PaddingBottom = UDim.new(0, PAD) }, sec)
-		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, sec)
+		mk("UIStroke", { Color = T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, box)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, box)
 
-		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, sec)
-		mk("TextLabel", {
-			BackgroundTransparency = 1, Size = UDim2.new(1, -40, 1, 0), Font = Enum.Font.GothamBold, TextSize = 13,
-			TextColor3 = T.TEXT_ACTIVE, TextXAlignment = Enum.TextXAlignment.Left, Text = def.title,
-		}, head)
+		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, box)
+		text(head, sec.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 14), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
+		mk("Frame", { Position = UDim2.fromOffset(0, 15), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0 }, head)
 
-		local x = -4
-		if def.switch then
-			makeSwitch(head, x, api:Get(def.switch) and true or false, function(on)
-				api:Set(def.switch, on)
-			end)
-			x = x - 38
-		end
-		if def.mode then
-			makeDropdown(head, x - 70, 70, ENUMS.Mode, function()
-				return api:Get("Mode")
-			end, function(v)
-				api:Set("Mode", v)
-			end)
-			x = x - 76
-		end
-		if def.keybind then
-			makeKeyBox(head, x - 46, 46)
-			x = x - 52
-		end
-
-		if def.enums then
-			local erow = mk("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, ROW_H - 6), BackgroundTransparency = 1 }, sec)
-			mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, erow)
-			for i, e in ipairs(def.enums) do
-				local cell = mk("Frame", { LayoutOrder = i, Size = UDim2.fromOffset(100, ROW_H - 6), BackgroundTransparency = 1 }, erow)
-				local box = makeDropdown(cell, 0, 100, ENUMS[e.key], function()
-					return api:Get(e.key)
-				end, function(v)
-					api:Set(e.key, v)
-				end)
-				box.Position = UDim2.fromOffset(0, 0)
-			end
-		end
-		if def.sliders then
-			for i, s in ipairs(def.sliders) do
-				makeSlider(sec, 2 + i, s)
-			end
+		for ri, row in ipairs(sec.rows) do
+			buildRow(box, 1 + ri, row)
 		end
 	end
 
@@ -1270,6 +1419,7 @@ function Trigger.build(container, ctx)
 			return
 		end
 		running = false
+		closePop(false)
 		pcall(function()
 			api:Unload()
 		end)
