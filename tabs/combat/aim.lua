@@ -28,11 +28,16 @@
 --     It only switches to another player when that one is clearly better than the current target.
 --   * Aim Part: Head, Torso, Right Arm, Left Arm, Right Leg, Left Leg, Closest (whichever body part is nearest
 --     the crosshair on screen) or Randomized (a random body part, picked again every second or so).
---   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
+--   * Sticky Target LOCKS onto one player and stays on him: the lock ignores the FOV circle, the distance limits,
+--     Target By and every other player. It only lets go when he dies, is knocked, is blocked by a check (team,
+--     forcefield, health), leaves the game, you release the aim key (Hold mode), or you turn Sticky off. A wall
+--     (Visible check) or the target being off screen only pauses the aim; the lock stays and aiming resumes.
 --   * Smoothness X / Y: how soft the aim moves sideways / up-down. A number from 1 to 20 (higher = slower and
 --     softer). Each has its own on / off square; off = no smoothing on that axis (it snaps).
---   * Prediction X / Y: leads a moving target. A number from 1 to 20 (10 = a normal lead, 20 = double, 1 = a tenth)
---     sideways / up-down. Each has its own on / off square; off = no lead on that axis.
+--   * Prediction X / Y: leads a moving target. A number from 1 to 20, sideways / up-down. The number is how far
+--     ahead the aim point is, 0.015 s per step: 1 = 0.015 s, 10 = 0.15 s, 20 = 0.30 s of the target's movement.
+--     (Change PRED_SEC near the top to make every step stronger or weaker.) Each axis has its own on / off square;
+--     off = no lead on that axis.
 --   * Checks: Visible (wall check, off by default), Team, Forcefield, Knocked (zee hood only), Health (minimum %),
 --     Distance min/max.
 --
@@ -55,7 +60,7 @@ local CONFIG = {
 	SmoothXOn = false, SmoothX = 7, SmoothYOn = false, SmoothY = 7,
 	PredXOn = false, PredX = 10, PredYOn = false, PredY = 10,
 	VisibleCheck = false, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
-	KnockedCheck = false, LeadMs = 40, MaxLeadStuds = 10,
+	KnockedCheck = false, LeadMs = 0, MaxLeadStuds = 40,
 }
 
 local RANGES = {
@@ -63,6 +68,9 @@ local RANGES = {
 	SmoothX = { 1, 20 }, SmoothY = { 1, 20 }, PredX = { 1, 20 }, PredY = { 1, 20 },
 	LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
 }
+
+-- Prediction: seconds of the target's movement added per step of the 1..20 slider (20 = 20 * 0.015 = 0.3 s)
+local PRED_SEC = 0.015
 
 local ENUMS = {
 	Mode = { "Hold", "Toggle", "Always" },
@@ -108,6 +116,7 @@ local function createAim(userOpts)
 	local running, armed = true, false
 	local conns, stateCbs, lastNote = {}, {}, ""
 	local target = nil -- { plr, info, part, point, screen, off, dist, health }
+	local lockPlr = nil -- the sticky lock: the player stayed on until he is no longer valid
 	local lastRef = nil
 	local resX, resY = 0, 0 -- sub-pixel leftovers of the mouse method
 
@@ -182,7 +191,7 @@ local function createAim(userOpts)
 		end
 		armed = v
 		if not v then
-			target = nil
+			target, lockPlr = nil, nil
 			resX, resY = 0, 0
 		end
 		notify()
@@ -324,11 +333,15 @@ local function createAim(userOpts)
 		return rootPart and rootPart.Position or cam.CFrame.Position
 	end
 
-	-- how far ahead (seconds) a moving target is led; Prediction X / Y then scale it per axis
+	-- LeadMs is an extra flat lead (seconds = LeadMs / 1000) added on top of Prediction X / Y (0 by default)
 	local function leadSeconds()
 		return S.LeadMs / 1000
 	end
 
+	-- where a moving target will be: its velocity times a lead time, per screen axis.
+	--   X = sideways on screen, Y = up / down on screen, depth = toward / away from the camera.
+	--   The lead time of an axis = PredX (or PredY) * PRED_SEC + the flat lead; an axis that is off gets none.
+	--   Depth uses the stronger of the two, so a target running at or away from you is still led.
 	local function leadVector(info, lead, cam)
 		-- smoothed velocity: the raw one is noisy and made the aim point shake
 		local stamp = os.clock()
@@ -339,16 +352,17 @@ local function createAim(userOpts)
 			info.svAt = stamp
 		end
 		local vel = info.sv
-		if lead <= 0 or vel.Magnitude < 1 then
+		if vel.Magnitude < 1 then
 			return Vector3.new(0, 0, 0)
 		end
-		local a = vel * lead
-		-- prediction per axis: X = sideways on screen, Y = up / down on screen.
-		-- The number 1..20 is tenths of a normal lead (10 = a normal lead, 20 = double); an axis that is off gets none.
-		local fx = S.PredXOn and (S.PredX / 10) or 0
-		local fy = S.PredYOn and (S.PredY / 10) or 0
-		local right, up = cam.CFrame.RightVector, cam.CFrame.UpVector
-		a = a + right * (a:Dot(right) * (fx - 1)) + up * (a:Dot(up) * (fy - 1))
+		local tx = S.PredXOn and (S.PredX * PRED_SEC + lead) or 0
+		local ty = S.PredYOn and (S.PredY * PRED_SEC + lead) or 0
+		local tz = math.max(tx, ty)
+		if tx <= 0 and ty <= 0 then
+			return Vector3.new(0, 0, 0)
+		end
+		local right, up, look = cam.CFrame.RightVector, cam.CFrame.UpVector, cam.CFrame.LookVector
+		local a = right * (vel:Dot(right) * tx) + up * (vel:Dot(up) * ty) + look * (vel:Dot(look) * tz)
 		if a.Magnitude > S.MaxLeadStuds then
 			a = a.Unit * S.MaxLeadStuds
 		end
@@ -451,12 +465,13 @@ local function createAim(userOpts)
 	end
 
 	-- full check of one player: returns a target record, or nil when the player can not be aimed at right now
-	local function evaluate(cam, plr, info, ref, myPos, camPos, lead)
+	-- relaxed = the sticky lock: no FOV circle and no distance limit (the target stays locked wherever he is)
+	local function evaluate(cam, plr, info, ref, myPos, camPos, lead, relaxed)
 		if classify(plr, info.char, info.hum) ~= "ok" then
 			return nil
 		end
 		local d = (info.root.Position - myPos).Magnitude
-		if d < S.MinDist or d > S.MaxDist then
+		if not relaxed and (d < S.MinDist or d > S.MaxDist) then
 			return nil
 		end
 		local part = pickPart(cam, info, ref, target and target.plr == plr and target.part or nil)
@@ -465,12 +480,12 @@ local function createAim(userOpts)
 		end
 		local point = part.Position + leadVector(info, lead, cam)
 		local v = cam:WorldToViewportPoint(point)
-		if v.Z <= 0 then
-			return nil
+		if v.Z <= 0 and not (relaxed and S.AimMethod ~= "Mouse") then
+			return nil -- behind the camera (a locked target can still be turned toward with the Camera method)
 		end
 		local screen = Vector2.new(v.X, v.Y)
 		local off = (screen - ref).Magnitude
-		if off > S.FovPx then
+		if not relaxed and off > S.FovPx then
 			return nil
 		end
 		if S.VisibleCheck and not visible(camPos, point, info.char) then
@@ -538,6 +553,7 @@ local function createAim(userOpts)
 
 	local function step(dt, now)
 		if not running or not armed then
+			lockPlr = nil
 			if target ~= nil then
 				target = nil
 				notify()
@@ -549,7 +565,7 @@ local function createAim(userOpts)
 			return
 		end
 		if S.RequireTool and holdingTool() == nil then
-			target = nil
+			target, lockPlr = nil, nil
 			notify()
 			return
 		end
@@ -558,13 +574,21 @@ local function createAim(userOpts)
 		lastRef = ref
 
 		local best = nil
-		if S.Sticky and target and target.plr.Parent then
-			local info = getInfo(target.plr)
-			if info then
-				best = evaluate(cam, target.plr, info, ref, myPos, camPos, lead)
+		local locked = false
+		if S.Sticky and lockPlr then
+			-- the lock holds while the player is valid; walls / off screen only pause the aim (best stays nil)
+			local info = lockPlr.Parent and getInfo(lockPlr)
+			if info and classify(lockPlr, info.char, info.hum) == "ok" then
+				locked = true
+				best = evaluate(cam, lockPlr, info, ref, myPos, camPos, lead, true)
+			else
+				lockPlr = nil -- dead, knocked, blocked by a check or gone: let go
 			end
+		elseif not S.Sticky then
+			lockPlr = nil
 		end
-		if best == nil then
+
+		if not locked then
 			local bestScore = nil
 			local all = Players:GetPlayers()
 			for i = 1, #all do
@@ -580,14 +604,17 @@ local function createAim(userOpts)
 					end
 				end
 			end
-		end
 
-		-- do not hop between two players that score about the same: switch only when the new one is clearly better
-		if best and target and target.plr ~= best.plr and target.plr.Parent then
-			local curInfo = getInfo(target.plr)
-			local cur = curInfo and evaluate(cam, target.plr, curInfo, ref, myPos, camPos, lead)
-			if cur and score(best) > score(cur) * 0.75 then
-				best = cur
+			-- do not hop between two players that score about the same: switch only when the new one is clearly better
+			if best and target and target.plr ~= best.plr and target.plr.Parent then
+				local curInfo = getInfo(target.plr)
+				local cur = curInfo and evaluate(cam, target.plr, curInfo, ref, myPos, camPos, lead)
+				if cur and score(best) > score(cur) * 0.75 then
+					best = cur
+				end
+			end
+			if S.Sticky and best then
+				lockPlr = best.plr -- lock on: from now on only this player
 			end
 		end
 
@@ -751,7 +778,7 @@ local function createAim(userOpts)
 		if not running then
 			return
 		end
-		running, armed, S.Enabled, target = false, false, false, nil
+		running, armed, S.Enabled, target, lockPlr = false, false, false, nil, nil
 		pcall(function()
 			RunService:UnbindFromRenderStep(STEP_NAME)
 		end)
