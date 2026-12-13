@@ -39,7 +39,7 @@
 
 local CONFIG = {
 	Enabled = false, Key = Enum.KeyCode.T, Mode = "Toggle", HitPart = "Any", FireMethod = "Tool Activate",
-	RequireTool = false, MinDist = 0, MaxDist = 1000, VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false,
+	RequireTool = false, MinDist = 0, MaxDist = 1000, VisibleCheck = false, TeamCheck = false, ForceFieldCheck = false,
 	HealthCheck = false, MinHealth = 20, KnockedCheck = false, DelayMs = 0, RandomDelay = false,
 	RandMin = 10, RandMax = 60, ReleaseMs = 15, CooldownMs = 0, GraceMs = 50, HitboxPx = 6, LeadMs = 40,
 	AutoLead = false, MaxLeadStuds = 10, Rings = 2, RingRays = 8, LosRays = 7, MaxCandidates = 6,
