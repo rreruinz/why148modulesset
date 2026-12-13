@@ -543,6 +543,43 @@ local function createEsp(userOpts, hubOf)
 
 	local MAX_TRAIL_POINTS = 60
 
+	-- the screen rectangle around the WHOLE body: every corner of every body part is projected and the min / max is
+	-- taken, so a box follows arms held out, legs apart, a crouch, etc. Returns minX, minY, maxX, maxY (or nil).
+	local function bodyBox(e, char, cam, now)
+		if e.bodyChar ~= char or not e.body or now - e.bodyAt > 2 then
+			e.bodyChar, e.bodyAt, e.body = char, now, {}
+			for _, c in ipairs(char:GetChildren()) do
+				if c:IsA("BasePart") then
+					e.body[#e.body + 1] = c
+				end
+			end
+		end
+		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+		for i = 1, #e.body do
+			local p = e.body[i]
+			if p.Parent == char then
+				local cf, hs = p.CFrame, p.Size * 0.5
+				for ix = -1, 1, 2 do
+					for iy = -1, 1, 2 do
+						for iz = -1, 1, 2 do
+							local v = cam:WorldToViewportPoint(cf * Vector3.new(hs.X * ix, hs.Y * iy, hs.Z * iz))
+							if v.Z > 0 then
+								if v.X < minX then minX = v.X end
+								if v.X > maxX then maxX = v.X end
+								if v.Y < minY then minY = v.Y end
+								if v.Y > maxY then maxY = v.Y end
+							end
+						end
+					end
+				end
+			end
+		end
+		if minX == math.huge then
+			return nil
+		end
+		return minX, minY, maxX, maxY
+	end
+
 	local function drawPlayer(plr, e, cam, vp, origin, now)
 		local isSelf = plr == player
 		local char = plr.Character
@@ -627,6 +664,13 @@ local function createEsp(userOpts, hubOf)
 		local w = h * 0.58
 		local cx = (top.X + bot.X) * 0.5
 		local x1, y1, x2, y2 = cx - w * 0.5, top.Y, cx + w * 0.5, bot.Y
+		local pxPerStud = h / math.max(topY - botY, 1)
+		-- fit the box to the whole body (arms out, legs apart) instead of a fixed width
+		local fx1, fy1, fx2, fy2 = bodyBox(e, char, cam, now)
+		if fx1 then
+			x1, y1, x2, y2 = fx1 - 1, fy1 - 1, fx2 + 1, fy2 + 1
+			w, h, cx = x2 - x1, y2 - y1, (x1 + x2) * 0.5
+		end
 
 		-- colors: visible color (line of sight) beats the team color, which beats the row's own color
 		local teamCol = (S.TeamColor and plr.Team ~= nil) and plr.TeamColor.Color or nil
@@ -646,10 +690,15 @@ local function createEsp(userOpts, hubOf)
 			if S.Fill then
 				local fillT = 1 - S.FillTransparency / 100
 				if S.FillGradient then
-					local STEPS = 12
+					-- whole pixel rows that touch but never overlap, so the see-through fill has no seams or stripes
+					local STEPS = math.clamp(math.floor(h / 3), 6, 40)
+					local prev = px(y1)
 					for i = 1, STEPS do
-						local c = lerpColor(S.FillColor, S.FillColor2, (i - 0.5) / STEPS)
-						rect(e, "fg" .. i, x1, y1 + h * (i - 1) / STEPS, w, h / STEPS + 0.6, c, true, 1, fillT, 0)
+						local nextY = (i == STEPS) and px(y2) or px(y1 + h * i / STEPS)
+						if nextY > prev then
+							rect(e, "fg" .. i, x1, prev, w, nextY - prev, lerpColor(S.FillColor, S.FillColor2, (i - 0.5) / STEPS), true, 1, fillT, 0)
+						end
+						prev = nextY
 					end
 				else
 					rect(e, "fill", x1, y1, w, h, S.FillColor, true, 1, fillT, 0)
@@ -824,7 +873,7 @@ local function createEsp(userOpts, hubOf)
 		if S.HeadDot and head then
 			local sh, zh = toScreen(cam, head.Position)
 			if zh > 0 then
-				local scale = h / math.max(topY - botY, 1)
+				local scale = pxPerStud
 				local r = math.max(2, head.Size.Y * 0.45 * scale)
 				circle(e, "hdO", sh, r + 1, BLACK, false, 3, 1)
 				circle(e, "hd", sh, r, S.HeadDotColor, true, 1, 2)
@@ -2146,6 +2195,33 @@ function Visual1.build(container, ctx)
 		end
 	end
 
+	-- the pixel rectangle around the whole preview body (arms, legs), like bodyBox in the engine
+	local function pvBodyBox(model, cam, W, H)
+		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+		for _, p in ipairs(model:GetChildren()) do
+			if p:IsA("BasePart") then
+				local cf, hs = p.CFrame, p.Size * 0.5
+				for ix = -1, 1, 2 do
+					for iy = -1, 1, 2 do
+						for iz = -1, 1, 2 do
+							local v = pvProj(cam, W, H, cf * Vector3.new(hs.X * ix, hs.Y * iy, hs.Z * iz))
+							if v then
+								if v.X < minX then minX = v.X end
+								if v.X > maxX then maxX = v.X end
+								if v.Y < minY then minY = v.Y end
+								if v.Y > maxY then maxY = v.Y end
+							end
+						end
+					end
+				end
+			end
+		end
+		if minX == math.huge then
+			return nil
+		end
+		return minX, minY, maxX, maxY
+	end
+
 	local function pvDraw(model, cam, W, H, at)
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local root = model:FindFirstChild("HumanoidRootPart")
@@ -2169,6 +2245,12 @@ function Visual1.build(container, ctx)
 		local w = h * 0.58
 		local cx = (top.X + bot.X) * 0.5
 		local x1, y1, x2, y2 = cx - w * 0.5, top.Y, cx + w * 0.5, bot.Y
+		local pxPerStud = h / math.max(topY - botY, 1)
+		local fx1, fy1, fx2, fy2 = pvBodyBox(model, cam, W, H)
+		if fx1 then
+			x1, y1, x2, y2 = fx1 - 1, fy1 - 1, fx2 + 1, fy2 + 1
+			w, h, cx = x2 - x1, y2 - y1, (x1 + x2) * 0.5
+		end
 		local g = function(k)
 			return api:Get(k)
 		end
@@ -2211,9 +2293,14 @@ function Visual1.build(container, ctx)
 		if g("Box") then
 			if g("Fill") then
 				if g("FillGradient") then
-					local STEPS = 12
+					local STEPS = math.clamp(math.floor(h / 3), 6, 40)
+					local prev = math.floor(y1 + 0.5)
 					for i = 1, STEPS do
-						pvRect(x1, y1 + h * (i - 1) / STEPS, w, h / STEPS + 0.6, lerpColor(g("FillColor"), g("FillColor2"), (i - 0.5) / STEPS), g("FillTransparency") / 100, 6)
+						local nextY = (i == STEPS) and math.floor(y2 + 0.5) or math.floor(y1 + h * i / STEPS + 0.5)
+						if nextY > prev then
+							pvRect(x1, prev, w, nextY - prev, lerpColor(g("FillColor"), g("FillColor2"), (i - 0.5) / STEPS), g("FillTransparency") / 100, 6)
+						end
+						prev = nextY
 					end
 				else
 					pvRect(x1, y1, w, h, g("FillColor"), g("FillTransparency") / 100, 6)
@@ -2382,7 +2469,7 @@ function Visual1.build(container, ctx)
 		if g("HeadDot") and head then
 			local sh = pvProj(cam, W, H, head.Position)
 			if sh then
-				local scale = h / math.max(topY - botY, 1)
+				local scale = pxPerStud
 				pvDot(sh.X, sh.Y, math.max(2, head.Size.Y * 0.45 * scale), g("HeadDotColor"), 8)
 			end
 		end
