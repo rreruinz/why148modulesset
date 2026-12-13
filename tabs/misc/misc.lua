@@ -25,7 +25,7 @@ function Module.build(page, ctx)
 	local TITLE_H = 16 -- room above each box for its title
 
 	-- titles shown above the two boxes (change them to whatever you like)
-	local LEFT_TITLE, RIGHT_TITLE = "Misc 1", "Misc 2"
+	local LEFT_TITLE, RIGHT_TITLE = "Movements", "Extras"
 
 	-- box look: lighter at the top, darker at the bottom (keep the difference small)
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
