@@ -1288,6 +1288,39 @@ function Visual1.build(container, ctx)
 		env.Y1_ESP = api
 	end
 
+	-- config save / load (main/configsave.lua): restore the saved settings, and let the hub read the current ones
+	local hubRef = ctx.Hub or (ctx.Parent and ctx.Parent.Hub) or (env and env.HUB_UI)
+	local CFG_ID = "esp"
+	local function cfgGet()
+		local out = {}
+		for key in pairs(CONFIG) do
+			local v = api:Get(key)
+			if type(v) == "table" and type(v.name) == "string" then
+				v = v.name -- a mouse side button
+			end
+			if v ~= nil then
+				out[key] = v
+			end
+		end
+		return out
+	end
+	if hubRef and type(hubRef.GetPending) == "function" and type(hubRef.Register) == "function" then
+		local init = hubRef.GetPending(CFG_ID)
+		if type(init) == "table" then
+			for key, v in pairs(init) do
+				if key ~= "Enabled" then
+					pcall(api.Set, api, key, v)
+				end
+			end
+			if init.Enabled ~= nil then
+				pcall(api.Set, api, "Enabled", init.Enabled)
+			end
+		end
+		hubRef.Register(CFG_ID, cfgGet)
+	else
+		hubRef = nil
+	end
+
 	if not api:DrawingAvailable() then
 		warn("[esp] this executor has no Drawing library, so the ESP can not draw on other players (the self preview still works).")
 	end
@@ -2618,6 +2651,9 @@ function Visual1.build(container, ctx)
 		running = false
 		closePanel()
 		pvCleanup()
+		if hubRef and type(hubRef.Unregister) == "function" then
+			hubRef.Unregister(CFG_ID, cfgGet)
+		end
 		pcall(function()
 			api:Unload()
 		end)
