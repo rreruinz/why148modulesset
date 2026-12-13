@@ -27,6 +27,11 @@
 --   Out of View Arrows  an arrow around the middle of the screen toward a player who is off screen   [color]
 --   China Hat           a cone on the head                                           [color]
 --
+-- PREVIEW: every option that is turned on is ALSO drawn on your own preview model (the pop-out made by
+-- tabs/visual/selfplayermodel.lua, getgenv().Y1_SELFMODEL), with normal gui objects in an overlay on top of the
+-- model's ViewportFrame. So you can see every option without hiding the ui and without another player. The preview
+-- ignores the master ESP switch / key / mode: a row that is on shows up right away.
+--
 -- KEYBIND: any keyboard key, Mouse 2, Mouse 3 and the two mouse SIDE buttons (Mouse4 = back, Mouse5 = forward).
 --   Roblox cannot see the side buttons, so they are read with the executor's iskeypressed / iskeydown (virtual-key
 --   codes 0x05 / 0x06), polled every frame. Without those functions the side buttons cannot be read.
@@ -35,7 +40,7 @@
 -- it appears once the ui is hidden (the Hide UI button / the hotkey in the Theme panel, through Hub.IsVisible).
 -- Distance and health text are written in brackets: [30 studs], [8 m], [75].
 --
--- Without a Drawing library nothing can be drawn: a warning is printed once.
+-- Without a Drawing library nothing can be drawn on other players: a warning is printed once.
 --
 -- Build signature (what visual.lua calls): Visual1.build(page, ctx) -> { Api = esp, Unload = fn }
 -- ctx: Make, Theme, NoDragTag
@@ -971,7 +976,7 @@ function Visual1.build(container, ctx)
 	end
 
 	if not api:DrawingAvailable() then
-		warn("[esp] this executor has no Drawing library, so the ESP can not draw anything.")
+		warn("[esp] this executor has no Drawing library, so the ESP can not draw on other players (the self preview still works).")
 	end
 
 	local function tw(obj, info, props)
@@ -1827,12 +1832,342 @@ function Visual1.build(container, ctx)
 		end
 	end
 
+	---------------------------------------------------------------------
+	-- PREVIEW: every option that is turned on is also drawn on your self player model (the pop-out made by
+	-- selfplayermodel.lua), so you can see it without hiding the ui and without another player.
+	-- It uses normal gui objects in an overlay on top of the model's ViewportFrame (no Drawing library needed),
+	-- and ignores the master ESP switch / key / mode: a row that is on shows up right away.
+	---------------------------------------------------------------------
+	local pvPlayers = game:GetService("Players")
+	local pvBlack = Color3.new(0, 0, 0)
+	local pvOv = nil
+	local pvPool = { line = {}, rect = {}, text = {} }
+	local pvUsed = { line = 0, rect = 0, text = 0 }
+
+	local function pvNext(kind, make)
+		pvUsed[kind] = pvUsed[kind] + 1
+		local o = pvPool[kind][pvUsed[kind]]
+		if not o or not o.Parent then
+			o = make()
+			pvPool[kind][pvUsed[kind]] = o
+		end
+		o.Visible = true
+		return o
+	end
+
+	local function pvLine(a, b, color, thick, z)
+		local f = pvNext("line", function()
+			return mk("Frame", { BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Active = false }, pvOv)
+		end)
+		local d = b - a
+		f.ZIndex = z
+		f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+		f.Size = UDim2.fromOffset(d.Magnitude + thick - 1, thick)
+		f.Rotation = math.deg(math.atan2(d.Y, d.X))
+		f.BackgroundColor3, f.BackgroundTransparency = color, 0
+	end
+
+	local function pvRect(x, y, w, h, color, transp, z)
+		local f = pvNext("rect", function()
+			return mk("Frame", { BorderSizePixel = 0, Active = false }, pvOv)
+		end)
+		f.ZIndex = z
+		f.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+		f.Size = UDim2.fromOffset(math.max(1, math.floor(w + 0.5)), math.max(1, math.floor(h + 0.5)))
+		f.BackgroundColor3, f.BackgroundTransparency = color, transp
+	end
+
+	-- align: "l" (x = left edge), "c" (x = middle), "r" (x = right edge)
+	local function pvText(str, x, y, color, align)
+		local t = pvNext("text", function()
+			return mk("TextLabel", {
+				BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 12,
+				TextStrokeTransparency = 0, TextStrokeColor3 = pvBlack, Size = UDim2.fromOffset(200, 14), ZIndex = 9, Active = false,
+			}, pvOv)
+		end)
+		t.Text, t.TextColor3 = str, color
+		t.AnchorPoint = Vector2.new(align == "c" and 0.5 or (align == "r" and 1 or 0), 0)
+		t.TextXAlignment = align == "c" and Enum.TextXAlignment.Center or (align == "r" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left)
+		t.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+	end
+
+	-- world point -> pixel inside the preview box (nil when it is behind the preview camera)
+	local function pvProj(cam, W, H, pos)
+		local rel = cam.CFrame:PointToObjectSpace(pos)
+		local z = -rel.Z
+		if z <= 0.05 then
+			return nil
+		end
+		local f = 1 / math.tan(math.rad(cam.FieldOfView) / 2)
+		return Vector2.new((rel.X * f / z / (W / H) * 0.5 + 0.5) * W, (0.5 - rel.Y * f / z * 0.5) * H)
+	end
+
+	local function pvWorldLine(cam, W, H, a, b, color, z)
+		local sa, sb = pvProj(cam, W, H, a), pvProj(cam, W, H, b)
+		if sa and sb then
+			pvLine(sa, sb, color, 1, z or 8)
+		end
+	end
+
+	local function pvDraw(model, cam, W, H)
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if not hum or not root then
+			return
+		end
+		local isR15 = hum.RigType == Enum.HumanoidRigType.R15
+		local head = model:FindFirstChild("Head")
+		local rp = root.Position
+		local topY = (head and (head.Position.Y + head.Size.Y * 0.5) or (rp.Y + 2.5)) + 0.1
+		local botY = isR15 and (rp.Y - hum.HipHeight - root.Size.Y * 0.5) or (rp.Y - 3)
+		local top = pvProj(cam, W, H, Vector3.new(rp.X, topY, rp.Z))
+		local bot = pvProj(cam, W, H, Vector3.new(rp.X, botY, rp.Z))
+		if not top or not bot then
+			return
+		end
+		local h = bot.Y - top.Y
+		if h < 3 then
+			return
+		end
+		local w = h * 0.58
+		local cx = (top.X + bot.X) * 0.5
+		local x1, y1, x2, y2 = cx - w * 0.5, top.Y, cx + w * 0.5, bot.Y
+		local g = function(k)
+			return api:Get(k)
+		end
+
+		-- your own health / tool / movement, so the numbers are real
+		local lc = pvPlayers.LocalPlayer.Character
+		local lh = lc and lc:FindFirstChildOfClass("Humanoid")
+		local lr = lc and lc:FindFirstChild("HumanoidRootPart")
+		local maxHp = (lh and lh.MaxHealth > 0) and lh.MaxHealth or 100
+		local hp = (lh and lh.Health > 0) and lh.Health or maxHp
+		local frac = math.clamp(hp / maxHp, 0, 1)
+
+		-- box / corner box / fill
+		if g("Box") then
+			if g("Fill") then
+				pvRect(x1, y1, w, h, g("FillColor"), g("FillTransparency") / 100, 6)
+			end
+			local segs
+			if g("CornerBox") then
+				local L = math.max(4, math.min(w, h) * 0.28)
+				segs = {
+					{ x1, y1, x1 + L, y1 }, { x1, y1, x1, y1 + L }, { x2, y1, x2 - L, y1 }, { x2, y1, x2, y1 + L },
+					{ x1, y2, x1 + L, y2 }, { x1, y2, x1, y2 - L }, { x2, y2, x2 - L, y2 }, { x2, y2, x2, y2 - L },
+				}
+			else
+				segs = { { x1, y1, x2, y1 }, { x2, y1, x2, y2 }, { x2, y2, x1, y2 }, { x1, y2, x1, y1 } }
+			end
+			for i = 1, #segs do
+				local s = segs[i]
+				pvLine(Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), pvBlack, 3, 7)
+			end
+			for i = 1, #segs do
+				local s = segs[i]
+				pvLine(Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), g("BoxColor"), 1, 8)
+			end
+		end
+
+		-- health bar
+		local bx, bw = x1 - 6, 3
+		if g("HealthBar") then
+			pvRect(bx - 1, y1 - 1, bw + 2, h + 2, pvBlack, 0.35, 6)
+			if g("HealthGradient") then
+				local STEPS = 10
+				for i = 1, STEPS do
+					local lo, hi = (i - 1) / STEPS, math.min(i / STEPS, frac)
+					if hi > lo then
+						pvRect(bx, y2 - h * hi, bw, h * (hi - lo) + 0.6, lerpColor(g("HealthLowColor"), g("HealthBarColor"), (i - 0.5) / STEPS), 0, 7)
+					end
+				end
+			elseif frac > 0 then
+				pvRect(bx, y2 - h * frac, bw, h * frac, g("HealthBarColor"), 0, 7)
+			end
+		end
+
+		-- the line above the box: name, health text, distance (when Tool is on)
+		local hpStr = "[" .. math.floor(hp + 0.5) .. "]"
+		local distStr = g("DistanceUnit") == "Meters" and "[8 m]" or "[30 studs]"
+		local items = {}
+		if g("Name") then
+			items[#items + 1] = { g("NameType") == "Username" and pvPlayers.LocalPlayer.Name or pvPlayers.LocalPlayer.DisplayName, g("NameColor") }
+		end
+		if g("HealthText") and g("HealthTextPos") == "Name" then
+			items[#items + 1] = { hpStr, g("HealthTextColor") }
+		end
+		if g("Distance") and g("Tool") then
+			items[#items + 1] = { distStr, g("DistanceColor") }
+		end
+		if #items > 0 then
+			local widths, total = {}, 0
+			for i = 1, #items do
+				widths[i] = nameWidth(items[i][1])
+				total = total + widths[i] + (i > 1 and 5 or 0)
+			end
+			local x = cx - total * 0.5
+			for i = 1, #items do
+				pvText(items[i][1], x, y1 - 17, items[i][2], "l")
+				x = x + widths[i] + 5
+			end
+		end
+
+		-- health text next to the bar
+		if g("HealthText") and g("HealthTextPos") == "Health Bar" then
+			pvText(hpStr, bx - 3, math.clamp(y2 - h * frac - 6, y1 - 2, y2 - 12), g("HealthTextColor"), "r")
+		end
+
+		-- under the box: tool, distance (when Tool is off)
+		local under = y2 + 2
+		if g("Tool") then
+			local tool = lc and lc:FindFirstChildOfClass("Tool")
+			pvText(tool and tool.Name or "Tool", cx, under, g("ToolColor"), "c")
+			under = under + 13
+		end
+		if g("Distance") and not g("Tool") then
+			pvText(distStr, cx, under, g("DistanceColor"), "c")
+		end
+
+		-- right of the box: rig type, flags (fighting / healing are always shown here so you can see their color)
+		local ry = y1
+		if g("RigType") then
+			pvText(isR15 and "R15" or "R6", x2 + 5, ry, g("RigColor"), "l")
+			ry = ry + 13
+		end
+		if g("Flags") then
+			local state = "idle"
+			if lr and lh then
+				local vel = lr.AssemblyLinearVelocity
+				local hs = lh:GetState()
+				if hs == Enum.HumanoidStateType.Jumping or hs == Enum.HumanoidStateType.Freefall or math.abs(vel.Y) > 6 then
+					state = "jumping"
+				elseif math.sqrt(vel.X * vel.X + vel.Z * vel.Z) > 1.5 then
+					state = "moving"
+				end
+			end
+			local flagList = { state, "fighting", "healing" }
+			for i = 1, #flagList do
+				pvText(flagList[i], x2 + 5, ry, g("FlagsColor"), "l")
+				ry = ry + 13
+			end
+		end
+
+		-- skeleton
+		if g("Skeleton") then
+			local color = g("SkeletonColor")
+			if isR15 then
+				for i = 1, #R15_BONES do
+					local a, b = model:FindFirstChild(R15_BONES[i][1]), model:FindFirstChild(R15_BONES[i][2])
+					if a and b then
+						pvWorldLine(cam, W, H, a.Position, b.Position, color)
+					end
+				end
+			else
+				local torso = model:FindFirstChild("Torso")
+				if head and torso then
+					local neck, pelvis = torso.CFrame * Vector3.new(0, 1, 0), torso.CFrame * Vector3.new(0, -1, 0)
+					pvWorldLine(cam, W, H, head.Position, neck, color)
+					pvWorldLine(cam, W, H, neck, pelvis, color)
+					local limbs = { { "Left Arm", neck }, { "Right Arm", neck }, { "Left Leg", pelvis }, { "Right Leg", pelvis } }
+					for i = 1, #limbs do
+						local p = model:FindFirstChild(limbs[i][1])
+						if p then
+							local t2, b2 = p.CFrame * Vector3.new(0, 1, 0), p.CFrame * Vector3.new(0, -1, 0)
+							pvWorldLine(cam, W, H, limbs[i][2], t2, color)
+							pvWorldLine(cam, W, H, t2, b2, color)
+						end
+					end
+				end
+			end
+		end
+
+		-- tracer: from the bottom middle of the preview to the feet
+		if g("Tracers") then
+			pvLine(Vector2.new(W * 0.5, H), Vector2.new(cx, y2), g("TracerColor"), 1, 8)
+		end
+
+		-- china hat
+		if g("ChinaHat") and head then
+			local hpos = head.Position
+			local base = Vector3.new(hpos.X, hpos.Y + head.Size.Y * 0.5 - 0.05, hpos.Z)
+			local apex = pvProj(cam, W, H, base + Vector3.new(0, 0.8, 0))
+			if apex then
+				local SIDES, ring = 14, {}
+				for i = 0, SIDES do
+					local a = i / SIDES * math.pi * 2
+					ring[i] = pvProj(cam, W, H, base + Vector3.new(math.cos(a) * 1.2, 0, math.sin(a) * 1.2))
+				end
+				for i = 0, SIDES - 1 do
+					if ring[i] and ring[i + 1] then
+						pvLine(apex, ring[i], g("HatColor"), 1, 8)
+						pvLine(ring[i], ring[i + 1], g("HatColor"), 1, 8)
+					end
+				end
+			end
+		end
+
+		-- out of view arrow: a demo arrow at the top of the preview (a real one points at an off screen player)
+		if g("Arrows") then
+			local tip, size = Vector2.new(W * 0.5, 12), 15
+			local back = tip + Vector2.new(0, size)
+			local b, c = back + Vector2.new(size * 0.55, 0), back - Vector2.new(size * 0.55, 0)
+			pvLine(tip, b, pvBlack, 4, 7)
+			pvLine(b, c, pvBlack, 4, 7)
+			pvLine(c, tip, pvBlack, 4, 7)
+			pvLine(tip, b, g("ArrowColor"), 2, 8)
+			pvLine(b, c, g("ArrowColor"), 2, 8)
+			pvLine(c, tip, g("ArrowColor"), 2, 8)
+		end
+	end
+
+	local function pvStep()
+		local sm = env and env.Y1_SELFMODEL
+		local vp = sm and sm.Viewport
+		if not vp or not vp.Parent then
+			return
+		end
+		if not sm.Overlay or not sm.Overlay.Parent then
+			sm.Overlay = mk("Frame", {
+				Name = "EspOverlay", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+				ZIndex = 6, Active = false, ClipsDescendants = true,
+			}, vp.Parent)
+		end
+		pvOv = sm.Overlay
+		pvUsed.line, pvUsed.rect, pvUsed.text = 0, 0, 0
+		local model, cam, sz = sm.GetModel and sm.GetModel(), sm.Camera, vp.AbsoluteSize
+		if model and model.Parent and cam and sz.X > 0 and sz.Y > 0 and isShown(vp) then
+			pcall(pvDraw, model, cam, sz.X, sz.Y)
+		end
+		for kind, items in pairs(pvPool) do
+			for i = pvUsed[kind] + 1, #items do
+				items[i].Visible = false
+			end
+		end
+	end
+
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if running then
+			pvStep()
+		end
+	end)
+
+	local function pvCleanup()
+		local sm = env and env.Y1_SELFMODEL
+		if sm and sm.Overlay then
+			pcall(function()
+				sm.Overlay:Destroy()
+			end)
+			sm.Overlay = nil
+		end
+	end
+
 	local function unload()
 		if not running then
 			return
 		end
 		running = false
 		closePanel()
+		pvCleanup()
 		pcall(function()
 			api:Unload()
 		end)
