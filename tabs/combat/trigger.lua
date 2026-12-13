@@ -12,23 +12,31 @@
 --   a warning is printed once, and the workaround is to remap the side button to a keyboard key in your mouse
 --   software (Logitech G Hub, Razer Synapse, X-Mouse Button Control, ...) and bind that key.
 --
--- KILL CHAIN (zee hood only): works ONLY with the three guns [Double-Barrel SG], [TacticalShotgun] and [Revolver]
---   (the brackets are part of the names). Each has an IntValue called Ammo. When the gun in hand runs dry while
---   you shoot (its Ammo drops to 0), or is empty when the triggerbot is about to fire it, it equips another gun:
---   one that still has ammo AND reaches the target (range: Double-Barrel 85, Tactical 65, Revolver 250), shotguns
---   first. If no gun reaches, the one that reaches farthest; if every gun is empty it does nothing.
---   CLOSE RANGE: while the target is inside 55 studs it chains the Revolver and the Tactical instead:
---   Revolver, Revolver, Tactical, then it starts over (2 revolver shots, 1 tactical shot, repeat). A shot is
---   counted when the Ammo of the gun in hand goes down. A gun that is empty or not owned is skipped in the
---   pattern. Outside 55 studs the normal rules above apply.
+-- KILL CHAIN (zee hood only): works ONLY with [Double-Barrel SG] (28.6 damage), [TacticalShotgun] (29.3) and
+--   [Revolver] (34.8). The brackets are part of the names; each gun has an IntValue called Ammo.
+--   IT ONLY ACTS IN COMBAT: the triggerbot has to be on and armed, and have (or have just had) a target. With
+--   no target it never touches your guns. It only swaps while you hold one of the three guns.
+--   Every frame in combat it plays the fight out on paper and picks the best next gun:
+--     1. DISTANCE, from three readings of the target, not one: the straight distance to its body, the distance
+--        to the spot the aim hit, and the distance PREDICTED for the moment the new gun is ready (it adds how
+--        fast the two of you are closing in or running apart over the swap time + your lead). A gun only counts
+--        as reaching when most of the readings are inside its range (Double-Barrel 85, Tactical 65, Revolver
+--        250 studs). Close to the end of its range a gun also does less damage (falloff).
+--     2. HEALTH of the target: a gun never gets credit for more damage than the target has left, so a nearly
+--        dead target does not make you swap for nothing.
+--     3. AMMO: only guns that still have ammo are used, and the plan spends ammo shot by shot, so it knows when
+--        a gun runs out partway through the kill and what to switch to next (the order of that plan is the chain).
+--     4. SWAP COST: the gun in hand gets a small bonus; a loaded gun that already reaches is only swapped for one
+--        that does clearly more damage (KC_SWITCH_GAIN), and never in the middle of a shot.
+--   If no gun with ammo reaches the target at that distance, it does nothing at all.
 --
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
 --   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
 --   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
 --     the box), so the first pop-out never grows or changes size.
 --   * Random Delay and Auto Lead have no pop-out: their sliders sit right under the row as  name |bar| - 10 +
---     (click - / + or hold to repeat, drag the bar). On a narrow page the bar drops to its own line.
---   * Fire Method / Hit Part / Crosshair hold a vertical list of options, the other pop-outs hold sliders.
+--     (click - / + or hold to repeat, drag the bar, click the number to type). On a narrow page the bar drops
+--     to its own line.
 -- While a pop-out (or a drop-down) is open, everything behind it is locked: no hover, no highlight, no clicks,
 -- until you close it. Clicking anywhere outside closes it, so a click on a row only closes the pop-out.
 -- Click outside to close: a click outside the drop-down closes only the drop-down, a click outside everything
@@ -79,38 +87,96 @@ for i = 1, #SIDE do
 end
 
 -- Kill Chain (zee hood only): the only guns it works with. The names include the brackets.
---   range = how far the gun is good for (studs), rank = who is preferred when several guns reach (1 = first)
+--   dmg = damage of one shot, range = how far the gun is good for (studs)
 local KILL_GUNS = {
-	{ name = "[Double-Barrel SG]", range = 85, rank = 1 },
-	{ name = "[TacticalShotgun]", range = 65, rank = 2 },
-	{ name = "[Revolver]", range = 250, rank = 3 },
+	{ name = "[Double-Barrel SG]", dmg = 28.6, range = 85 },
+	{ name = "[TacticalShotgun]", dmg = 29.3, range = 65 },
+	{ name = "[Revolver]", dmg = 34.8, range = 250 },
 }
-local KILL_TRY_EVERY = 0.3 -- seconds between switch attempts (an equip takes a moment)
-local COMBO_RANGE = 55 -- studs: inside this the guns are chained as COMBO says
-local COMBO = { 3, 3, 2 } -- indexes into KILL_GUNS: Revolver, Revolver, TacticalShotgun, then again
-local COMBO_RESET = 3 -- seconds without a target in range: the pattern starts again at the first Revolver shot
+local KILL_TRY_EVERY = 0.3 -- seconds between swap attempts (an equip takes a moment)
+local KC_COMBAT_HOLD = 1.2 -- seconds after the triggerbot last had a target that it still counts as combat
+local KC_EQUIP_TIME = 0.35 -- about how long a swap takes: the distance is predicted for that moment
+local KC_FALLOFF_FROM = 0.6 -- a gun is at full strength up to this part of its range ...
+local KC_FALLOFF_MIN = 0.6 -- ... and fades to this share of its damage at the very edge of its range
+local KC_STICKY = 1.5 -- damage bonus for the gun already in hand (swapping costs time)
+local KC_SWITCH_GAIN = 3 -- a loaded gun that reaches is only swapped for one that does this much more per shot
+local KC_MAX_SHOTS = 12 -- how many shots ahead the plan looks
 
--- Which gun to switch to. ammoOf[i] = ammo of KILL_GUNS[i] (nil = not owned), dist = studs to the target (nil =
--- unknown), skip = the empty gun in hand. Guns that have ammo and reach the target come first, shotguns before the
--- revolver (Double-Barrel, then Tactical). With no gun in reach, the gun that reaches farthest. nil = nothing to
--- switch to (every other gun is empty or missing).
-local function pickGun(ammoOf, dist, skip)
-	local best, bestScore = nil, nil
-	for i = 1, #KILL_GUNS do
-		local g, ammo = KILL_GUNS[i], ammoOf[i]
-		if i ~= skip and ammo ~= nil and ammo > 0 then
-			local score
-			if dist == nil or dist <= g.range then
-				score = 1000 - g.rank
-			else
-				score = g.range
-			end
-			if bestScore == nil or score > bestScore then
-				best, bestScore = i, score
-			end
+-- How much of its damage a gun still does at distance d: 1 up to KC_FALLOFF_FROM of its range, then fading
+-- down to KC_FALLOFF_MIN at the end of the range, and 0 beyond it.
+local function gunFactor(g, d)
+	if d > g.range then
+		return 0
+	end
+	local from = g.range * KC_FALLOFF_FROM
+	if d <= from then
+		return 1
+	end
+	return 1 - (1 - KC_FALLOFF_MIN) * (d - from) / (g.range - from)
+end
+
+-- est = the distance readings of the target. A gun reaches when MOST of the readings are inside its range
+-- (2 of 3, or both when there are only 2), so one bad reading cannot decide.
+local function gunReaches(g, est)
+	local n = 0
+	for i = 1, #est do
+		if est[i] <= g.range then
+			n = n + 1
 		end
 	end
-	return best
+	return #est > 0 and n * 2 > #est
+end
+
+-- The middle reading (with two readings: the larger, which is the careful choice).
+local function medianOf(list)
+	local t = {}
+	for i = 1, #list do
+		t[i] = list[i]
+	end
+	table.sort(t)
+	if #t == 0 then
+		return nil
+	elseif #t % 2 == 0 then
+		return t[#t]
+	end
+	return t[(#t + 1) / 2]
+end
+
+-- Plays the fight out on paper: which guns, in which order, take the target down with the ammo that is there?
+--   ammoOf[i] = ammo of KILL_GUNS[i] (nil = not owned), est = distance readings, dist = the distance used for the
+--   falloff, health = what the target has left, cur = the gun in hand (wins ties, no swap needed).
+-- Every step takes the gun that does the most damage right now (never counting more than the target has left),
+-- spends one ammo of it and goes on. Returns the guns in firing order (empty = nothing reaches / no ammo) and
+-- whether the plan kills the target.
+local function planChain(ammoOf, est, dist, health, cur)
+	local left, reach = {}, {}
+	for i = 1, #KILL_GUNS do
+		left[i] = ammoOf[i] or 0
+		reach[i] = gunReaches(KILL_GUNS[i], est)
+	end
+	local plan, remaining = {}, health
+	for _ = 1, KC_MAX_SHOTS do
+		local best, bestScore = nil, nil
+		for i = 1, #KILL_GUNS do
+			local f = gunFactor(KILL_GUNS[i], dist)
+			if left[i] > 0 and reach[i] and f > 0 then
+				local score = math.min(KILL_GUNS[i].dmg * f, remaining) + (i == cur and KC_STICKY or 0)
+				if bestScore == nil or score > bestScore then
+					best, bestScore = i, score
+				end
+			end
+		end
+		if best == nil then
+			break
+		end
+		plan[#plan + 1] = best
+		left[best] = left[best] - 1
+		remaining = remaining - KILL_GUNS[best].dmg * gunFactor(KILL_GUNS[best], dist)
+		if remaining <= 0 then
+			return plan, true
+		end
+	end
+	return plan, remaining <= 0
 end
 
 -- ray against one axis of a box (slab method)
@@ -164,7 +230,8 @@ local function createTriggerbot(userOpts)
 	local mouseIgnoreUntil, waitStart, fireStart = 0, nil, 0
 	local lastShot, lastHit, curDelay = -1000, -1000, 0
 	local conns, stateCbs, lastNote = {}, {}, ""
-	local det = { hit = false, stage = nil, rays = 0, candidates = 0 }
+	-- det.target = who the aim is on (plr, char, hum, root, dist = straight distance, hitDist = distance to the spot hit)
+	local det = { hit = false, stage = nil, rays = 0, candidates = 0, target = nil }
 
 	local function notify()
 		local key = tostring(S.Enabled) .. tostring(armed) .. tostring(firing)
@@ -427,6 +494,7 @@ local function createTriggerbot(userOpts)
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.IgnoreWater = true
 	local exBuf, rayCount = {}, 0
+	local evalTarget = nil -- who the last successful evalRay hit (read by detect)
 
 	-- casts a ray, looking through invisible parts and characters we skip
 	local function trace(origin, dir)
@@ -470,7 +538,11 @@ local function createTriggerbot(userOpts)
 		if d < S.MinDist or d > S.MaxDist then
 			return false
 		end
-		return partAllowed(res.Instance)
+		if not partAllowed(res.Instance) then
+			return false
+		end
+		evalTarget = { plr = plr, char = model, hum = hum, root = root, dist = d, hitDist = (res.Position - myPos).Magnitude }
+		return true
 	end
 
 	-- true when nothing solid is between origin and point (other than the character itself)
@@ -607,6 +679,7 @@ local function createTriggerbot(userOpts)
 		return false
 	end
 
+	-- returns true and the candidate that was hit, or false
 	local function boxStage(ray, cands, count)
 		local origin, dir, maxT = ray.Origin, ray.Direction, S.MaxDist + 100
 		for i = 1, count do
@@ -619,12 +692,12 @@ local function createTriggerbot(userOpts)
 					and (S.HitPart == "Any" or ((S.HitPart == "Head") == (part.Name == "Head"))) then
 					local t = rayBox(origin, dir, part.CFrame + cand.ahead, part.Size * 0.5 + grow)
 					if t ~= nil and t <= maxT and boxConfirmed(origin, dir, part, t, cand) then
-						return true
+						return true, cand
 					end
 				end
 			end
 		end
-		return false
+		return false, nil
 	end
 
 	local function ringStage(cam, ref, myPos)
@@ -649,12 +722,13 @@ local function createTriggerbot(userOpts)
 
 	local function detect(now)
 		local cam = workspace.CurrentCamera
-		det.hit, det.stage, det.rays, det.candidates = false, nil, 0, 0
+		det.hit, det.stage, det.rays, det.candidates, det.target = false, nil, 0, 0, nil
 		if not cam then
 			return
 		end
 		table.clear(clsCache)
 		rayCount = 0
+		evalTarget = nil
 		readPing(now)
 		local ref, myPos = refPoint(cam), originPos(cam)
 		buildCandidates(cam, ref, myPos, leadSeconds())
@@ -664,20 +738,27 @@ local function createTriggerbot(userOpts)
 		end
 		local ray = cam:ViewportPointToRay(ref.X, ref.Y)
 		if evalRay(ray.Origin, ray.Direction * (S.MaxDist + 100), myPos) then
-			det.hit, det.stage = true, "center"
-		elseif boxStage(ray, candBuf, math.min(#candBuf, S.MaxCandidates)) then
-			det.hit, det.stage = true, "box"
-		elseif ringStage(cam, ref, myPos) then
-			det.hit, det.stage = true, "ring"
+			det.hit, det.stage, det.target = true, "center", evalTarget
+		else
+			local okBox, cand = boxStage(ray, candBuf, math.min(#candBuf, S.MaxCandidates))
+			if okBox then
+				local info = cand.info
+				det.hit, det.stage = true, "box"
+				det.target = { plr = info.plr, char = info.char, hum = info.hum, root = info.root,
+					dist = (info.root.Position - myPos).Magnitude }
+			elseif ringStage(cam, ref, myPos) then
+				det.hit, det.stage, det.target = true, "ring", evalTarget
+			end
 		end
 		det.rays = rayCount
 	end
 
 	---------------------------------------------------------------------
-	-- KILL CHAIN (zee hood only). Looks at the three KILL_GUNS every frame while the option is on.
+	-- KILL CHAIN (zee hood only). Acts ONLY in combat, and only while one of the three KILL_GUNS is in hand.
+	-- See the top of the file for how it decides.
 	---------------------------------------------------------------------
-	local kcTool, kcAmmo, kcPending, kcTryAt = nil, nil, false, -10
-	local kcStep, kcComboAt = 1, -10 -- position in COMBO, last time a target was in combo range
+	local kcTarget, kcTargetAt, kcTryAt = nil, -10, -10
+	local kcInfo = { active = false, reason = "off" } -- shown by api:GetDebug().killChain
 
 	local function charOf()
 		local c = player.Character
@@ -701,81 +782,59 @@ local function createTriggerbot(userOpts)
 		return nil, false
 	end
 
-	-- studs to the player nearest the crosshair (the one being shot at), nil when nobody is near it
-	local function targetDistance()
-		local cam = workspace.CurrentCamera
-		if not cam then
-			return nil
-		end
-		local myPos = originPos(cam)
-		buildCandidates(cam, refPoint(cam), myPos, leadSeconds())
-		local c = candBuf[1]
-		if c then
-			return (c.info.root.Position - myPos).Magnitude
-		end
-		return nil
+	-- in combat = the triggerbot is on and armed AND it has a target now, is firing, or had one a moment ago
+	local function inCombat(now)
+		return S.Enabled and armed and (det.hit or firing or (now - lastHit) <= KC_COMBAT_HOLD)
 	end
 
-	-- studs to the player nearest the crosshair, from the list detect() just built (no new scan); nil = nobody
-	local function crosshairDistance()
-		local cam = workspace.CurrentCamera
-		local c = cam and det.candidates > 0 and candBuf[1]
-		if c then
-			return (c.info.root.Position - originPos(cam)).Magnitude
+	-- the distance readings of the target (see the top of the file): straight to the body, to the spot the aim
+	-- hit, and predicted for the moment a swapped gun is ready
+	local function distanceReadings(t, myPos, myRoot)
+		local est = {}
+		local rootPos = t.root.Position
+		est[#est + 1] = (rootPos - myPos).Magnitude
+		if t.hitDist then
+			est[#est + 1] = t.hitDist
 		end
-		return nil
-	end
-
-	-- Close range: Revolver, Revolver, Tactical, repeat. Returns true while it is busy switching guns.
-	local function comboStep(now, shot, curIdx, tools, ammoOf, hum)
-		if not armed then
-			return false
+		local rel = t.root.AssemblyLinearVelocity
+		if myRoot then
+			rel = rel - myRoot.AssemblyLinearVelocity
 		end
-		local dist = crosshairDistance()
-		if dist == nil or dist > COMBO_RANGE then
-			if now - kcComboAt > COMBO_RESET then
-				kcStep = 1
-			end
-			return false
-		end
-		kcComboAt = now
-		if shot and curIdx == COMBO[kcStep] then
-			kcStep = kcStep % #COMBO + 1 -- that shot is done: on to the next gun in the pattern
-		end
-		local want
-		for n = 0, #COMBO - 1 do -- the gun for this step, skipping guns that are empty or missing
-			local s = (kcStep - 1 + n) % #COMBO + 1
-			local gi = COMBO[s]
-			if tools[gi] and ammoOf[gi] and ammoOf[gi] > 0 then
-				want, kcStep = gi, s
-				break
-			end
-		end
-		if want == nil or want == curIdx then
-			return false
-		end
-		if now - kcTryAt >= KILL_TRY_EVERY then
-			kcTryAt = now
-			pcall(function()
-				hum:EquipTool(tools[want])
-			end)
-		end
-		return true
+		est[#est + 1] = ((rootPos - myPos) + rel * (KC_EQUIP_TIME + leadSeconds())).Magnitude
+		return est
 	end
 
 	local function killChainStep(now)
+		kcInfo.active = false
 		if not S.KillChain then
-			kcTool, kcAmmo, kcPending = nil, nil, false
+			kcInfo.reason = "off"
+			return
+		end
+		if not inCombat(now) then
+			kcInfo.reason = "not in combat"
 			return
 		end
 		local char = charOf()
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then
-			kcTool, kcAmmo, kcPending = nil, nil, false
+		local cam = workspace.CurrentCamera
+		if not hum or hum.Health <= 0 or not cam then
+			kcInfo.reason = "no character"
 			return
 		end
-		local backpack = player:FindFirstChild("Backpack")
 
+		-- the target: whoever the triggerbot is on (kept for a moment after the aim leaves it)
+		if det.target then
+			kcTarget, kcTargetAt = det.target, now
+		end
+		local t = kcTarget
+		if t == nil or now - kcTargetAt > KC_COMBAT_HOLD or not t.char.Parent or t.hum.Health <= 0
+			or t.root == nil or not t.root.Parent then
+			kcInfo.reason = "no target"
+			return
+		end
+
+		-- the guns
+		local backpack = player:FindFirstChild("Backpack")
 		local tools, ammoOf, curIdx = {}, {}, nil
 		for i = 1, #KILL_GUNS do
 			local tool, equipped = findGun(char, backpack, KILL_GUNS[i].name)
@@ -790,40 +849,59 @@ local function createTriggerbot(userOpts)
 				end
 			end
 		end
-
-		-- holding something else (or nothing): Kill Chain only works with these three guns
+		-- holding something else: Kill Chain only works with these three guns
 		if curIdx == nil or ammoOf[curIdx] == nil then
-			kcTool, kcAmmo, kcPending = nil, nil, false
+			kcInfo.reason = "not holding a kill chain gun"
 			return
 		end
 
-		local tool, ammo = tools[curIdx], ammoOf[curIdx]
-		if kcTool == tool and kcAmmo ~= nil and kcAmmo > 0 and ammo <= 0 then
-			kcPending = true -- it just ran dry: it was being shot
+		-- distance (three readings), health, ammo -> the plan
+		local est = distanceReadings(t, originPos(cam), char:FindFirstChild("HumanoidRootPart"))
+		local dist = medianOf(est)
+		local health = t.hum.Health
+		local plan, kills = planChain(ammoOf, est, dist, health, curIdx)
+		local names = {}
+		for i = 1, #plan do
+			names[i] = KILL_GUNS[plan[i]].name
 		end
-		local shot = kcTool == tool and kcAmmo ~= nil and ammo < kcAmmo -- Ammo went down: one shot was fired
-		kcTool, kcAmmo = tool, ammo
-		if comboStep(now, shot, curIdx, tools, ammoOf, hum) then
+		kcInfo.active, kcInfo.dist, kcInfo.health, kcInfo.plan, kcInfo.kills =
+			true, dist, health, table.concat(names, " > "), kills
+
+		-- nothing with ammo reaches at this distance: it does nothing at all
+		if #plan == 0 then
+			kcInfo.reason = "no gun reaches"
 			return
 		end
-		if ammo > 0 then
-			kcPending = false
+		local best = plan[1]
+		if best == curIdx then
+			kcInfo.reason = "best gun is in hand"
 			return
 		end
 
-		-- the gun in hand is empty: switch when it ran dry, or when the triggerbot is about to fire it
-		local aboutToFire = armed and (det.hit or firing)
-		if not (kcPending or aboutToFire) or now - kcTryAt < KILL_TRY_EVERY then
+		-- the gun in hand: can it still do the job?
+		local cur = KILL_GUNS[curIdx]
+		local curValue = cur.dmg * gunFactor(cur, dist)
+		local curUsable = ammoOf[curIdx] > 0 and gunReaches(cur, est) and curValue > 0
+		if curUsable then
+			if firing then
+				kcInfo.reason = "mid shot"
+				return
+			end
+			local bestValue = KILL_GUNS[best].dmg * gunFactor(KILL_GUNS[best], dist)
+			if bestValue - curValue < KC_SWITCH_GAIN then
+				kcInfo.reason = "swap not worth it"
+				return
+			end
+		end
+		if now - kcTryAt < KILL_TRY_EVERY then
+			kcInfo.reason = "swapping"
 			return
 		end
 		kcTryAt = now
-		local pick = pickGun(ammoOf, targetDistance(), curIdx)
-		if pick and tools[pick] then
-			kcPending = false
-			pcall(function()
-				hum:EquipTool(tools[pick])
-			end)
-		end
+		kcInfo.reason = "swap to " .. KILL_GUNS[best].name
+		pcall(function()
+			hum:EquipTool(tools[best])
+		end)
 	end
 
 	local function rollDelay()
@@ -1016,8 +1094,9 @@ local function createTriggerbot(userOpts)
 		end
 	end
 
+	-- killChain = what the Kill Chain thinks right now: active, reason, dist, health, plan ("gun > gun"), kills
 	function api:GetDebug()
-		return { stage = det.stage, rays = det.rays, candidates = det.candidates, hit = det.hit }
+		return { stage = det.stage, rays = det.rays, candidates = det.candidates, hit = det.hit, killChain = kcInfo }
 	end
 
 	function api:Unload()
@@ -1470,8 +1549,6 @@ function Trigger.build(container, ctx)
 		refresh()
 	end
 
-	-- an inline slider row (no pop-out):  name |bar| - value +   Drag the bar, or click - / + (hold to repeat).
-	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
 	-- width of a slider name in pixels (so a short name like "Min" leaves more room for the bar)
 	local function nameWidth(str)
 		local ok, size = pcall(function()
@@ -1480,6 +1557,8 @@ function Trigger.build(container, ctx)
 		return math.ceil(ok and size.X or (#str * 7))
 	end
 
+	-- an inline slider row (no pop-out):  name |bar| - value +   Drag the bar, or click - / + (hold to repeat).
+	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
 	-- labelW = width reserved for the name; the bar starts right after it
 	local function addInlineSlider(parent, order, spec, labelW)
 		labelW = labelW or 56
@@ -1599,8 +1678,6 @@ function Trigger.build(container, ctx)
 			end)
 	end
 
-	-- the mode row: a box showing the current mode. Clicking it opens the choices in their OWN pop-out under
-	-- the box (same width as the box), so the pop-out this row lives in never grows.
 	-- a box showing the current value of an enum setting, with a caret. Clicking it opens the choices in their OWN
 	-- pop-out right under the box (same width, fade + grow animation). Used by the mode row and the option rows.
 	local function makeDropdownBox(row, key, width)
