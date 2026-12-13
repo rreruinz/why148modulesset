@@ -1153,7 +1153,8 @@ function Misc2.build(container, ctx)
 			return mk(class, props, parent)
 		end,
 		corner = function(parent, radius)
-			return mk("UICorner", { CornerRadius = UDim.new(0, radius or 6) }, parent)
+			-- square like the rest of the panel (the radius the spoofer asks for is ignored)
+			return mk("UICorner", { CornerRadius = UDim.new(0, 0) }, parent)
 		end,
 		stroke = function(parent, color, thickness, transparency)
 			return mk("UIStroke", {
@@ -1214,6 +1215,27 @@ function Misc2.build(container, ctx)
 		return nil, res
 	end
 
+	-- squares off everything round inside a spoofer's holder (every UICorner gets radius 0), now and for anything
+	-- the spoofer adds later (pop-outs, drop-downs). To keep a spoofer round, set SQUARE_SPOOFERS to false.
+	local SQUARE_SPOOFERS = true
+	local function squareOff(holder)
+		local function fix(o)
+			if o:IsA("UICorner") then
+				o.CornerRadius = UDim.new(0, 0)
+				o:GetPropertyChangedSignal("CornerRadius"):Connect(function()
+					if o.CornerRadius ~= UDim.new(0, 0) then
+						o.CornerRadius = UDim.new(0, 0)
+					end
+				end)
+			end
+		end
+		local all = holder:GetDescendants()
+		for i = 1, #all do
+			fix(all[i])
+		end
+		holder.DescendantAdded:Connect(fix)
+	end
+
 	local function buildExternalRow(parent, ord, id, spec)
 		local holder = mk("Frame", {
 			Name = id, LayoutOrder = ord, Size = UDim2.new(1, 0, 0, ROW_H), AutomaticSize = Enum.AutomaticSize.Y,
@@ -1247,6 +1269,9 @@ function Misc2.build(container, ctx)
 			end
 			if type(handle) == "table" then
 				externals[#externals + 1] = handle
+			end
+			if SQUARE_SPOOFERS then
+				pcall(squareOff, holder)
 			end
 		end)
 	end
