@@ -4,7 +4,7 @@
 -- A pop-out panel that slides out to the RIGHT of the main panel while the Visuals tab is open (same height as the
 -- main panel, narrower). It shows a live 3D copy of YOUR character in a ViewportFrame, so you can preview visuals
 -- without looking at other players first.
---   * left drag  = rotate / look around      * right drag = move the view (pan)
+--   * left drag  = rotate / look around      * right drag (or shift + drag) = move the view sideways / up / down
 --   * mouse wheel = zoom                       * Reset button = back to the default view
 --   * it is built from your avatar's outfit (clothes, colors, accessories) and rebuilds when that changes
 --
@@ -113,7 +113,7 @@ function Module.build(page, ctx)
 	local DEF_YAW, DEF_PITCH = math.pi, 0.12 -- the character faces -Z, so the camera starts in front of it
 	local yaw, pitch, zoom = DEF_YAW, DEF_PITCH, 1
 	local pan = Vector3.new(0, 0, 0)
-	local BASE_DIST, CENTER_Y = 12, 0
+	local BASE_DIST, CENTER_Y = 18, 0
 
 	local function resetView()
 		yaw, pitch, zoom, pan = DEF_YAW, DEF_PITCH, 1, Vector3.new(0, 0, 0)
@@ -163,7 +163,7 @@ function Module.build(page, ctx)
 		m:PivotTo(CFrame.new(0, 0, 0))
 		local cf, size = m:GetBoundingBox()
 		m:PivotTo(CFrame.new(-cf.Position) * m:GetPivot())
-		BASE_DIST = math.max(size.Y * 2.15, 9)
+		BASE_DIST = math.max(size.Y * 3.4, 17)
 	end
 
 	local function rebuild()
@@ -238,38 +238,58 @@ function Module.build(page, ctx)
 	hookCharacter(LocalPlayer.Character)
 
 	-- ---------- input: rotate / pan / zoom ----------
+	-- Done with UserInputService and a hit test on the preview box, so nothing on top can swallow the mouse.
+	local p = 0 -- open amount: 0 closed .. 1 open (driven by the animation below)
 	local dragging, panning = false, false
-	conns[#conns + 1] = viewport.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
-			panning = true
+	local function overBox(pos)
+		if not root.Visible or p < 0.6 then return false end
+		local at, size = box.AbsolutePosition, box.AbsoluteSize
+		return pos.X >= at.X and pos.X <= at.X + size.X and pos.Y >= at.Y and pos.Y <= at.Y + size.Y
+	end
+	local function mouseXY()
+		local m = UIS:GetMouseLocation()
+		local inset = game:GetService("GuiService"):GetGuiInset()
+		return Vector2.new(m.X, m.Y - inset.Y) -- same space as AbsolutePosition
+	end
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 then
+			if overBox(mouseXY()) then
+				if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then panning = true else dragging = true end
+			end
+		elseif t == Enum.UserInputType.MouseButton2 then
+			if overBox(mouseXY()) then panning = true end
+		elseif t == Enum.UserInputType.Touch then
+			if overBox(Vector2.new(input.Position.X, input.Position.Y)) then dragging = true end
 		end
 	end)
 	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
 			dragging = false
-		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			panning = false
+		elseif t == Enum.UserInputType.MouseButton2 then
 			panning = false
 		end
 	end)
 	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
 			local d = input.Delta
 			if dragging then
 				yaw = yaw - d.X * 0.012
-				pitch = math.clamp(pitch + d.Y * 0.012, -1.3, 1.3)
+				pitch = math.clamp(pitch + d.Y * 0.012, -1.4, 1.4)
 			elseif panning then
-				local k = 0.0045 * BASE_DIST * zoom
+				-- move the view sideways (any distance on the x axis) and up / down
+				local k = 0.003 * BASE_DIST * zoom
 				local right = Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
 				pan = pan - right * (d.X * k) + Vector3.new(0, d.Y * k, 0)
-				pan = Vector3.new(math.clamp(pan.X, -4, 4), math.clamp(pan.Y, -4, 4), math.clamp(pan.Z, -4, 4))
+				pan = Vector3.new(math.clamp(pan.X, -80, 80), math.clamp(pan.Y, -40, 40), math.clamp(pan.Z, -80, 80))
 			end
-		end
-	end)
-	conns[#conns + 1] = viewport.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseWheel then
-			zoom = math.clamp(zoom * (1 - input.Position.Z * 0.1), 0.35, 3)
+		elseif t == Enum.UserInputType.MouseWheel then
+			if overBox(mouseXY()) then
+				zoom = math.clamp(zoom * (1 - input.Position.Z * 0.1), 0.25, 4)
+			end
 		end
 	end)
 	conns[#conns + 1] = resetBtn.MouseButton1Click:Connect(resetView)
@@ -287,7 +307,6 @@ function Module.build(page, ctx)
 	end
 
 	local forced = nil -- nil = follow the tab, true / false = forced
-	local p = 0 -- 0 closed .. 1 open
 	local registered = false
 
 	local function ease(t) return 1 - (1 - t) * (1 - t) * (1 - t) end
