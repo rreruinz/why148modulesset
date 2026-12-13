@@ -12,6 +12,12 @@
 --   a warning is printed once, and the workaround is to remap the side button to a keyboard key in your mouse
 --   software (Logitech G Hub, Razer Synapse, X-Mouse Button Control, ...) and bind that key.
 --
+-- KILL CHAIN (zee hood only): works ONLY with the three guns [Double-Barrel SG], [TacticalShotgun] and [Revolver]
+--   (the brackets are part of the names). Each has an IntValue called Ammo. When the gun in hand runs dry while
+--   you shoot (its Ammo drops to 0), or is empty when the triggerbot is about to fire it, it equips another gun:
+--   one that still has ammo AND reaches the target (range: Double-Barrel 85, Tactical 65, Revolver 250), shotguns
+--   first. If no gun reaches, the one that reaches farthest; if every gun is empty it does nothing.
+--
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
 --   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
 --   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
@@ -33,7 +39,7 @@ local CONFIG = {
 	HealthCheck = false, MinHealth = 20, KnockedCheck = false, DelayMs = 0, RandomDelay = false,
 	RandMin = 10, RandMax = 60, ReleaseMs = 15, CooldownMs = 0, GraceMs = 50, HitboxPx = 6, LeadMs = 40,
 	AutoLead = false, MaxLeadStuds = 10, Rings = 2, RingRays = 8, LosRays = 7, MaxCandidates = 6,
-	CrosshairMode = "Auto",
+	CrosshairMode = "Auto", KillChain = false,
 }
 
 local RANGES = {
@@ -53,7 +59,7 @@ local ENUMS = {
 
 local BOOLS = {
 	Enabled = true, RequireTool = true, TeamCheck = true, ForceFieldCheck = true,
-	HealthCheck = true, KnockedCheck = true, RandomDelay = true, AutoLead = true,
+	HealthCheck = true, KnockedCheck = true, RandomDelay = true, AutoLead = true, KillChain = true,
 }
 
 -- The mouse side buttons as keybinds. A keybind is normally an Enum.KeyCode or an Enum.UserInputType; a side
@@ -66,6 +72,38 @@ local SIDE = {
 local SIDE_BY_NAME = {}
 for i = 1, #SIDE do
 	SIDE_BY_NAME[SIDE[i].name] = SIDE[i]
+end
+
+-- Kill Chain (zee hood only): the only guns it works with. The names include the brackets.
+--   range = how far the gun is good for (studs), rank = who is preferred when several guns reach (1 = first)
+local KILL_GUNS = {
+	{ name = "[Double-Barrel SG]", range = 85, rank = 1 },
+	{ name = "[TacticalShotgun]", range = 65, rank = 2 },
+	{ name = "[Revolver]", range = 250, rank = 3 },
+}
+local KILL_TRY_EVERY = 0.3 -- seconds between switch attempts (an equip takes a moment)
+
+-- Which gun to switch to. ammoOf[i] = ammo of KILL_GUNS[i] (nil = not owned), dist = studs to the target (nil =
+-- unknown), skip = the empty gun in hand. Guns that have ammo and reach the target come first, shotguns before the
+-- revolver (Double-Barrel, then Tactical). With no gun in reach, the gun that reaches farthest. nil = nothing to
+-- switch to (every other gun is empty or missing).
+local function pickGun(ammoOf, dist, skip)
+	local best, bestScore = nil, nil
+	for i = 1, #KILL_GUNS do
+		local g, ammo = KILL_GUNS[i], ammoOf[i]
+		if i ~= skip and ammo ~= nil and ammo > 0 then
+			local score
+			if dist == nil or dist <= g.range then
+				score = 1000 - g.rank
+			else
+				score = g.range
+			end
+			if bestScore == nil or score > bestScore then
+				best, bestScore = i, score
+			end
+		end
+	end
+	return best
 end
 
 -- ray against one axis of a box (slab method)
@@ -628,6 +666,107 @@ local function createTriggerbot(userOpts)
 		det.rays = rayCount
 	end
 
+	---------------------------------------------------------------------
+	-- KILL CHAIN (zee hood only). Looks at the three KILL_GUNS every frame while the option is on.
+	---------------------------------------------------------------------
+	local kcTool, kcAmmo, kcPending, kcTryAt = nil, nil, false, -10
+
+	local function charOf()
+		local c = player.Character
+		if c then
+			return c
+		end
+		local folder = workspace:FindFirstChild("Players")
+		return folder and folder:FindFirstChild(player.Name) or nil
+	end
+
+	-- a gun is either in the character (equipped) or in the Backpack; returns tool, equipped
+	local function findGun(char, backpack, name)
+		local t = char:FindFirstChild(name)
+		if t and t:IsA("Tool") then
+			return t, true
+		end
+		t = backpack and backpack:FindFirstChild(name)
+		if t and t:IsA("Tool") then
+			return t, false
+		end
+		return nil, false
+	end
+
+	-- studs to the player nearest the crosshair (the one being shot at), nil when nobody is near it
+	local function targetDistance()
+		local cam = workspace.CurrentCamera
+		if not cam then
+			return nil
+		end
+		local myPos = originPos(cam)
+		buildCandidates(cam, refPoint(cam), myPos, leadSeconds())
+		local c = candBuf[1]
+		if c then
+			return (c.info.root.Position - myPos).Magnitude
+		end
+		return nil
+	end
+
+	local function killChainStep(now)
+		if not S.KillChain then
+			kcTool, kcAmmo, kcPending = nil, nil, false
+			return
+		end
+		local char = charOf()
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then
+			kcTool, kcAmmo, kcPending = nil, nil, false
+			return
+		end
+		local backpack = player:FindFirstChild("Backpack")
+
+		local tools, ammoOf, curIdx = {}, {}, nil
+		for i = 1, #KILL_GUNS do
+			local tool, equipped = findGun(char, backpack, KILL_GUNS[i].name)
+			tools[i] = tool
+			if tool then
+				local a = tool:FindFirstChild("Ammo")
+				if a and (a:IsA("IntValue") or a:IsA("NumberValue")) then
+					ammoOf[i] = a.Value
+				end
+				if equipped then
+					curIdx = i
+				end
+			end
+		end
+
+		-- holding something else (or nothing): Kill Chain only works with these three guns
+		if curIdx == nil or ammoOf[curIdx] == nil then
+			kcTool, kcAmmo, kcPending = nil, nil, false
+			return
+		end
+
+		local tool, ammo = tools[curIdx], ammoOf[curIdx]
+		if kcTool == tool and kcAmmo ~= nil and kcAmmo > 0 and ammo <= 0 then
+			kcPending = true -- it just ran dry: it was being shot
+		end
+		kcTool, kcAmmo = tool, ammo
+		if ammo > 0 then
+			kcPending = false
+			return
+		end
+
+		-- the gun in hand is empty: switch when it ran dry, or when the triggerbot is about to fire it
+		local aboutToFire = armed and (det.hit or firing)
+		if not (kcPending or aboutToFire) or now - kcTryAt < KILL_TRY_EVERY then
+			return
+		end
+		kcTryAt = now
+		local pick = pickGun(ammoOf, targetDistance(), curIdx)
+		if pick and tools[pick] then
+			kcPending = false
+			pcall(function()
+				hum:EquipTool(tools[pick])
+			end)
+		end
+	end
+
 	local function rollDelay()
 		if S.RandomDelay then
 			local lo, hi = math.min(S.RandMin, S.RandMax), math.max(S.RandMin, S.RandMax)
@@ -697,6 +836,7 @@ local function createTriggerbot(userOpts)
 	end)
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
 		pollSide() -- a mouse side button as the keybind
+		killChainStep(os.clock())
 		tick(os.clock())
 	end)
 
@@ -869,6 +1009,7 @@ local SECTIONS = {
 	{ title = "triggerbot", rows = {
 		{ id = "trigger", title = "Triggerbot", switch = "Enabled", key = true, panel = "trigger" },
 		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
+		{ id = "killchain", title = "Kill Chain", switch = "KillChain", note = "[zee hood only]" },
 		{ id = "rdelay", title = "Random Delay", switch = "RandomDelay",
 			inline = { sl("RandMin", "Min", 5, "%d ms"), sl("RandMax", "Max", 5, "%d ms") } },
 		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
