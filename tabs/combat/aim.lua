@@ -892,10 +892,6 @@ function Aim.build(container, ctx)
 		env.Y1_AIM = api
 	end
 
-	if not api:SideButtonsAvailable() then
-		warn("[aim] the mouse side buttons (Mouse4 / Mouse5) can not be read on this executor: it has no iskeypressed / iskeydown, "
-			.. "and Roblox itself cannot see those buttons. Workaround: remap the side button to a keyboard key in your mouse software and bind that key.")
-	end
 	if not api:MouseAvailable() then
 		warn("[aim] this executor has no mousemoverel, so the Mouse aim method falls back to Camera.")
 	end
