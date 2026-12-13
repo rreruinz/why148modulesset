@@ -5,6 +5,7 @@
 -- Hiding the ui hides the panels, the watermark and the mist together.
 
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local M = {}
 
@@ -42,32 +43,86 @@ function M.build(page, ctx)
 	end
 
 	-- 1) hide the whole ui (panels, watermark, mist); the hotkey or Hub.Toggle() brings it back
-	row(1, "Hide UI  (" .. keyName() .. " shows it)", function()
+	local hideLabel
+	local function hideText()
+		return "Hide UI  (" .. keyName() .. " shows it)"
+	end
+	hideLabel = row(1, hideText(), function()
 		Hub.SetVisible(false)
 	end)
 
-	-- 2) the mist on / off on its own
+	-- 2) the hotkey: click, then press the key you want. Esc cancels, Backspace / Delete removes the hotkey.
+	local keyLabel, listening
+	local function keyRowText()
+		return "Toggle key: " .. keyName()
+	end
+	local function refreshKeyText()
+		keyLabel.Text = keyRowText()
+		hideLabel.Text = hideText()
+	end
+	-- restore: nil = leave the hotkey as it is, false = no hotkey, or the KeyCode to use.
+	-- The new key is applied one step later, so the same key press can not also toggle the ui.
+	local function stopListening(restore)
+		if listening then
+			listening:Disconnect()
+			listening = nil
+		end
+		if restore ~= nil then
+			task.defer(function()
+				Hub.Key = restore or nil
+				refreshKeyText()
+			end)
+		else
+			refreshKeyText()
+		end
+	end
+	keyLabel = row(2, keyRowText(), function()
+		if listening then
+			return
+		end
+		local previous = Hub.Key
+		Hub.Key = nil -- so pressing the old key now does not toggle the ui
+		keyLabel.Text = "Press a key ...  (Esc cancels)"
+		listening = UserInputService.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.Escape then
+				stopListening(previous or false)
+			elseif input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
+				stopListening(false)
+			else
+				stopListening(input.KeyCode)
+			end
+		end)
+	end)
+
+	-- 3) the mist on / off on its own
 	local mistLabel
 	local function mistText()
 		return "Mist: " .. (Mist.Enabled and "on" or "off")
 	end
-	mistLabel = row(2, mistText(), function()
+	mistLabel = row(3, mistText(), function()
 		Mist.Enabled = not Mist.Enabled
 		mistLabel.Text = mistText()
 	end)
 
-	-- 3) mist strength, in steps
+	-- 4) mist strength, in steps
 	local strengthLabel
 	local function strengthText()
 		return ("Mist strength: %d%%"):format(math.floor(Mist.Alpha * 100 + 0.5))
 	end
-	strengthLabel = row(3, strengthText(), function()
+	strengthLabel = row(4, strengthText(), function()
 		local nextValue = Mist.Alpha + 0.1
 		Mist.Alpha = nextValue > 0.86 and 0.15 or nextValue
 		strengthLabel.Text = strengthText()
 	end)
 
-	return {}
+	return {
+		Unload = function()
+			stopListening(nil)
+		end,
+	}
 end
 
 return M
