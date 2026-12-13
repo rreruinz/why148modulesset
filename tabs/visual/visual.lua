@@ -2,8 +2,8 @@
 -- Roblox Lua. Built into the "Visuals" tab of the main panel by hub_panels.lua.
 --
 -- Same look as tabs/combat/combat.lua, but only two background panels side by side (no Silent / Trigger tabs):
---   * LEFT  "Visuals 1": built from tabs/visual/visual1.lua  (downloaded from the same repo)
---   * RIGHT "Visuals 2":   built from tabs/visual/visual2.lua  (downloaded from the same repo)
+--   * LEFT  "Visuals": built from tabs/visual/visual1.lua  (downloaded from the same repo)
+--   * RIGHT "Visuals continued": built from tabs/visual/visual2.lua  (downloaded from the same repo)
 -- Both boxes start at the same height and end at the bottom of the page, with a title above each.
 --
 -- hub_panels.lua calls  build(page, ctx)  once. ctx = { Make, Theme, Load, Width, Height, NoDragTag }
@@ -25,7 +25,7 @@ function Module.build(page, ctx)
 	local TITLE_H = 16 -- room above each box for its title
 
 	-- titles shown above the two boxes
-	local LEFT_TITLE, RIGHT_TITLE = "Visuals 1", "Visuals 2"
+	local LEFT_TITLE, RIGHT_TITLE = "Visuals", "Visuals continued"
 
 	-- box look: lighter at the top, darker at the bottom (keep the difference small)
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
@@ -82,6 +82,8 @@ function Module.build(page, ctx)
 	local LOADS = {
 		{ file = "tabs/visual/visual1.lua", body = body1 },
 		{ file = "tabs/visual/visual2.lua", body = body2 },
+		-- the pop-out with the 3D copy of your character: needs the tab page itself (it opens while the tab is shown)
+		{ file = "tabs/visual/selfplayermodel.lua", body = page },
 	}
 
 	local handles = {}
