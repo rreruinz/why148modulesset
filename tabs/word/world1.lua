@@ -1,25 +1,17 @@
--- tabs/word/world1.lua  (repo: rreruinz/why148modulesset, path: tabs/word/world1.lua)
--- Roblox Lua. Built into the LEFT "World" box by tabs/word/world.lua.
--- Same look as misc1.lua: a gradient square toggles a feature, sliders sit under it (drag the bar, click - / +,
--- or click the number and type). Colors have a small swatch on the right of the row; click it to open the picker.
---
---   camera
---     Field of view       1 - 120
---   lighting
---     Ambience            color
---     Custom fog          color + distance
---     Custom exposure     slider
---     Custom brightness   slider
---     Custom time         slider (clock time, 0 - 24)
---     No shadows
---
--- Everything is off at start. Turning a feature off puts the game's own value back. While one is on it is
--- re-applied every frame, so the game cannot change it back.
+-- tabs/word/world2.lua  (repo: rreruinz/why148modulesset, path: tabs/word/world2.lua)
+-- Roblox Lua.
+-- Same look as world1.lua / misc1.lua. Built into the RIGHT "World continued" box by tabs/word/world.lua.
+--   atmosphere:  Atmosphere (color, density, offset, haze, glare), No fog
+--   time:        Time freeze, Time speed
+--   lighting:    Fullbright, Color correction (saturation, contrast, brightness, tint)
+--   effects:     Bloom, Blur, Sun rays, Remove game effects
+-- Everything is off at start; turning one off (or unloading) puts the game's own values back. Effects made here are
+-- named Y1... and are destroyed again when switched off.
 -- build(container, ctx) returns { Features, Unload }
 
-local World1 = {}
+local World2 = {}
 
-function World1.build(container, ctx)
+function World2.build(container, ctx)
 	local mk = ctx.Make
 	local T = ctx.Theme or {}
 	local TweenService = game:GetService("TweenService")
@@ -92,139 +84,252 @@ function World1.build(container, ctx)
 		return Lighting:FindFirstChildOfClass("Atmosphere")
 	end
 
+	local atm0 = Lighting:FindFirstChildOfClass("Atmosphere")
+
+	-- remembers the game's own Atmosphere so it can be put back
+	local function grabAtm(o)
+		local a = Lighting:FindFirstChildOfClass("Atmosphere")
+		if a and string.sub(a.Name, 1, 2) ~= "Y1" then
+			o.atm = a
+			o.props = { Density = a.Density, Offset = a.Offset, Color = a.Color, Decay = a.Decay, Glare = a.Glare, Haze = a.Haze }
+		end
+	end
+	local function putAtm(o)
+		if o.created and o.created.Parent then
+			o.created:Destroy()
+		end
+		if o.atm and o.atm.Parent and o.props then
+			for k, v in pairs(o.props) do
+				pcall(function()
+					o.atm[k] = v
+				end)
+			end
+		end
+	end
+	-- an effect made by this script (named Y1...), created once while the feature is on and destroyed when it is off
+	local function fx(f, class, name)
+		local e = f.orig.fx
+		if not e or not e.Parent then
+			e = Instance.new(class)
+			e.Name = name
+			e.Parent = Lighting
+			f.orig.fx = e
+		end
+		e.Enabled = true
+		return e
+	end
+	local function dropFx(o)
+		if o.fx then
+			pcall(function()
+				o.fx:Destroy()
+			end)
+		end
+	end
+
 	local DEFS = {
 		{
-			id = "fov", title = "Field of view",
-			sliders = { { key = "fov", name = "FOV", min = 1, max = 120, step = 1, value = 70, fmt = "%d" } },
+			id = "atmosphere", title = "Atmosphere", color = { key = "color", value = atm0 and atm0.Color or Color3.fromRGB(199, 199, 199) },
+			sliders = {
+				{ key = "density", name = "Density", min = 0, max = 1, step = 0.01, value = atm0 and atm0.Density or 0.3, fmt = "%.2f" },
+				{ key = "offset", name = "Offset", min = 0, max = 1, step = 0.01, value = atm0 and atm0.Offset or 0, fmt = "%.2f" },
+				{ key = "haze", name = "Haze", min = 0, max = 10, step = 0.1, value = atm0 and atm0.Haze or 0, fmt = "%.1f" },
+				{ key = "glare", name = "Glare", min = 0, max = 10, step = 0.1, value = atm0 and atm0.Glare or 0, fmt = "%.1f" },
+			},
 			capture = function(o)
-				local c = workspace.CurrentCamera
-				o.fov = c and c.FieldOfView
+				grabAtm(o)
 			end,
 			apply = function(f)
-				local c = workspace.CurrentCamera
-				if c then
-					c.FieldOfView = f.v.fov
-				end
-			end,
-			restore = function(o)
-				local c = workspace.CurrentCamera
-				if c and o.fov then
-					c.FieldOfView = o.fov
-				end
-			end,
-		},
-		{
-			id = "ambience", title = "Ambience", color = { key = "color", value = Lighting.Ambient },
-			capture = function(o)
-				o.ambient, o.outdoor = Lighting.Ambient, Lighting.OutdoorAmbient
-			end,
-			apply = function(f)
-				Lighting.Ambient = f.v.color
-				Lighting.OutdoorAmbient = f.v.color
-			end,
-			restore = function(o)
-				if o.ambient then
-					Lighting.Ambient = o.ambient
-					Lighting.OutdoorAmbient = o.outdoor
-				end
-			end,
-		},
-		{
-			id = "fog", title = "Custom fog", color = { key = "color", value = Lighting.FogColor },
-			sliders = { { key = "dist", name = "Distance", min = 10, max = 5000, step = 10, value = startFog, fmt = "%d" } },
-			capture = function(o)
-				o.start, o.fend, o.color = Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor
-				local a = atmosphere()
-				if a then
-					o.atm, o.density, o.haze = a, a.Density, a.Haze
-				end
-			end,
-			apply = function(f)
-				Lighting.FogColor = f.v.color
-				Lighting.FogStart = 0
-				Lighting.FogEnd = f.v.dist
-				local a = atmosphere() -- an Atmosphere draws its own fog over this one, so it is turned down meanwhile
-				if a then
-					if not f.orig.atm then
-						f.orig.atm, f.orig.density, f.orig.haze = a, a.Density, a.Haze
+				local a = f.orig.atm
+				if not a or not a.Parent then
+					a = f.orig.created
+					if not a or not a.Parent then
+						a = Instance.new("Atmosphere")
+						a.Name = "Y1Atmosphere"
+						a.Parent = Lighting
+						f.orig.created = a
 					end
+				end
+				a.Density = f.v.density
+				a.Offset = f.v.offset
+				a.Haze = f.v.haze
+				a.Glare = f.v.glare
+				a.Color = f.v.color
+			end,
+			restore = function(o)
+				putAtm(o)
+			end,
+		},
+		{
+			id = "nofog", title = "No fog",
+			capture = function(o)
+				o.start, o.fend = Lighting.FogStart, Lighting.FogEnd
+				grabAtm(o)
+			end,
+			apply = function(f)
+				Lighting.FogStart = 1e8
+				Lighting.FogEnd = 1e9
+				local a = f.orig.atm
+				if a and a.Parent then
 					a.Density = 0
 					a.Haze = 0
 				end
 			end,
 			restore = function(o)
 				if o.start then
-					Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor = o.start, o.fend, o.color
+					Lighting.FogStart, Lighting.FogEnd = o.start, o.fend
 				end
-				if o.atm and o.atm.Parent then
-					o.atm.Density, o.atm.Haze = o.density, o.haze
-				end
+				putAtm(o)
 			end,
 		},
 		{
-			id = "exposure", title = "Custom exposure",
-			sliders = { { key = "value", name = "Exposure", min = -5, max = 5, step = 0.1, value = 0, fmt = "%.1f" } },
-			capture = function(o)
-				o.value = Lighting.ExposureCompensation
-			end,
-			apply = function(f)
-				Lighting.ExposureCompensation = f.v.value
-			end,
-			restore = function(o)
-				if o.value ~= nil then
-					Lighting.ExposureCompensation = o.value
-				end
-			end,
-		},
-		{
-			id = "brightness", title = "Custom brightness",
-			sliders = { { key = "value", name = "Brightness", min = 0, max = 10, step = 0.1, value = math.clamp(Lighting.Brightness, 0, 10), fmt = "%.1f" } },
-			capture = function(o)
-				o.value = Lighting.Brightness
-			end,
-			apply = function(f)
-				Lighting.Brightness = f.v.value
-			end,
-			restore = function(o)
-				if o.value ~= nil then
-					Lighting.Brightness = o.value
-				end
-			end,
-		},
-		{
-			id = "time", title = "Custom time",
-			sliders = { { key = "value", name = "Time", min = 0, max = 24, step = 0.1, value = math.clamp(Lighting.ClockTime, 0, 24), fmt = "%.1f" } },
+			id = "freeze", title = "Time freeze",
 			capture = function(o)
 				o.value = Lighting.ClockTime
 			end,
 			apply = function(f)
-				Lighting.ClockTime = f.v.value
+				Lighting.ClockTime = f.orig.value
 			end,
 			restore = function(o)
-				if o.value ~= nil then
-					Lighting.ClockTime = o.value
+				-- the clock just carries on from where it was frozen
+			end,
+		},
+		{
+			id = "speed", title = "Time speed",
+			sliders = { { key = "speed", name = "Speed", min = 0, max = 2, step = 0.01, value = 0.1, fmt = "%.2f" } },
+			note = "game hours per second",
+			capture = function(o)
+				o.cur = Lighting.ClockTime
+			end,
+			apply = function(f, dt)
+				f.orig.cur = (f.orig.cur + (dt or 0) * f.v.speed) % 24
+				Lighting.ClockTime = f.orig.cur
+			end,
+			restore = function(o)
+			end,
+		},
+		{
+			id = "fullbright", title = "Fullbright",
+			sliders = { { key = "level", name = "Level", min = 0, max = 255, step = 1, value = 178, fmt = "%d" } },
+			capture = function(o)
+				o.ambient, o.outdoor, o.bright, o.shadows = Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.GlobalShadows
+			end,
+			apply = function(f)
+				local l = f.v.level
+				local c = Color3.fromRGB(l, l, l)
+				Lighting.Ambient = c
+				Lighting.OutdoorAmbient = c
+				Lighting.Brightness = 2
+				Lighting.GlobalShadows = false
+			end,
+			restore = function(o)
+				if o.ambient then
+					Lighting.Ambient, Lighting.OutdoorAmbient = o.ambient, o.outdoor
+					Lighting.Brightness, Lighting.GlobalShadows = o.bright, o.shadows
 				end
 			end,
 		},
 		{
-			id = "noshadows", title = "No shadows",
-			capture = function(o)
-				o.value = Lighting.GlobalShadows
-			end,
-			apply = function()
-				Lighting.GlobalShadows = false
+			id = "colorcorrection", title = "Color correction", color = { key = "tint", value = Color3.fromRGB(255, 255, 255) },
+			sliders = {
+				{ key = "saturation", name = "Saturation", min = -1, max = 3, step = 0.05, value = 0, fmt = "%.2f" },
+				{ key = "contrast", name = "Contrast", min = -1, max = 1, step = 0.05, value = 0, fmt = "%.2f" },
+				{ key = "brightness", name = "Brightness", min = -1, max = 1, step = 0.05, value = 0, fmt = "%.2f" },
+			},
+			capture = function() end,
+			apply = function(f)
+				local e = fx(f, "ColorCorrectionEffect", "Y1ColorCorrection")
+				e.Saturation = f.v.saturation
+				e.Contrast = f.v.contrast
+				e.Brightness = f.v.brightness
+				e.TintColor = f.v.tint
 			end,
 			restore = function(o)
-				if o.value ~= nil then
-					Lighting.GlobalShadows = o.value
+				dropFx(o)
+			end,
+		},
+		{
+			id = "bloom", title = "Bloom",
+			sliders = {
+				{ key = "intensity", name = "Intensity", min = 0, max = 5, step = 0.1, value = 1, fmt = "%.1f" },
+				{ key = "size", name = "Size", min = 0, max = 56, step = 1, value = 24, fmt = "%d" },
+				{ key = "threshold", name = "Threshold", min = 0, max = 4, step = 0.1, value = 1, fmt = "%.1f" },
+			},
+			capture = function() end,
+			apply = function(f)
+				local e = fx(f, "BloomEffect", "Y1Bloom")
+				e.Intensity = f.v.intensity
+				e.Size = f.v.size
+				e.Threshold = f.v.threshold
+			end,
+			restore = function(o)
+				dropFx(o)
+			end,
+		},
+		{
+			id = "blur", title = "Blur",
+			sliders = { { key = "size", name = "Size", min = 0, max = 56, step = 1, value = 12, fmt = "%d" } },
+			capture = function() end,
+			apply = function(f)
+				local e = fx(f, "BlurEffect", "Y1Blur")
+				e.Size = f.v.size
+			end,
+			restore = function(o)
+				dropFx(o)
+			end,
+		},
+		{
+			id = "sunrays", title = "Sun rays",
+			sliders = {
+				{ key = "intensity", name = "Intensity", min = 0, max = 1, step = 0.01, value = 0.25, fmt = "%.2f" },
+				{ key = "spread", name = "Spread", min = 0, max = 1, step = 0.01, value = 1, fmt = "%.2f" },
+			},
+			capture = function() end,
+			apply = function(f)
+				local e = fx(f, "SunRaysEffect", "Y1SunRays")
+				e.Intensity = f.v.intensity
+				e.Spread = f.v.spread
+			end,
+			restore = function(o)
+				dropFx(o)
+			end,
+		},
+		{
+			id = "noeffects", title = "Remove game effects",
+			capture = function(o)
+				o.list = {}
+			end,
+			apply = function(f)
+				local lists = { Lighting:GetChildren() }
+				local c = workspace.CurrentCamera
+				if c then
+					lists[2] = c:GetChildren()
+				end
+				for li = 1, #lists do
+					for _, e in ipairs(lists[li]) do
+						if e:IsA("PostEffect") and string.sub(e.Name, 1, 2) ~= "Y1" then
+							if f.orig.list[e] == nil then
+								f.orig.list[e] = e.Enabled
+							end
+							e.Enabled = false
+						end
+					end
+				end
+			end,
+			restore = function(o)
+				for e, en in pairs(o.list or {}) do
+					if e.Parent then
+						e.Enabled = en
+					end
 				end
 			end,
 		},
 	}
 
 	local SECTIONS = {
-		{ title = "camera", ids = { "fov" } },
-		{ title = "lighting", ids = { "ambience", "fog", "exposure", "brightness", "time", "noshadows" } },
+		{ title = "atmosphere", ids = { "atmosphere", "nofog" } },
+		{ title = "time", ids = { "freeze", "speed" } },
+		{ title = "lighting", ids = { "fullbright", "colorcorrection" } },
+		{ title = "effects", ids = { "bloom", "blur", "sunrays", "noeffects" } },
 	}
 
 	local F, order = {}, {}
@@ -255,14 +360,14 @@ function World1.build(container, ctx)
 		end
 	end
 
-	conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+	conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
 		if not running then
 			return
 		end
 		for i = 1, #order do
 			local f = F[order[i]]
 			if f.enabled then
-				pcall(f.def.apply, f)
+				pcall(f.def.apply, f, dt)
 			end
 		end
 	end)
@@ -271,7 +376,7 @@ function World1.build(container, ctx)
 	-- UI
 	---------------------------------------------------------------------
 	local list = mk("ScrollingFrame", {
-		Name = "WorldList", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+		Name = "World2List", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 		ScrollBarThickness = 3, ScrollBarImageColor3 = C.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
 		ElasticBehavior = Enum.ElasticBehavior.Never,
@@ -678,4 +783,4 @@ function World1.build(container, ctx)
 	return { Features = F, Unload = unload }
 end
 
-return World1
+return World2
