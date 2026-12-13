@@ -1,996 +1,1512 @@
--- tabs/combat/aim.lua  (repo: rreruinz/why148modulesset, path: tabs/combat/aim.lua)
--- Roblox Lua. Built into the left "Aim" box of the Combat tab by combat.lua (ctx.Load("tabs/combat/aim.lua")).
+-- tabs/combat/aim.lua  (tabs/combat page, built by combat.lua inside the Hub)
+-- ASCII only, conservative syntax (no += and no continue).
 --
--- 1) TRAINER: a grid with one big dot that spawns at random places. Your mouse is tracked from the moment the
---    dot appears until you click it. Do that 25 times. Then every path you made is drawn as a green line.
--- 2) PROFILE: it keeps your 25 REAL moves (as shapes) and learns your reaction time, Fitts' law timing,
---    top speed, tremor and how far from the center you click. It is saved to y1_aim_profile.json and loaded
---    again next time.
--- 3) AIMBOT (Q toggles it). v2, built to look like a hand and not like a script:
---      * a reaction delay (sometimes a bit longer), then the move is a REPLAY of one of your own recorded moves,
---        stretched to the new distance and direction. Your real speed changes, curves, hesitations, overshoots
---        and endpoint miss come with it. Every move uses a different one of your moves, slightly varied.
---      * the replay is measured against the target, so it follows a moving target, and it learns the mouse gain
---        (screen px per mouse px) by itself, so it works with any sensitivity.
---      * after arriving it does NOT lock on. It holds like a hand does: the aim point wanders around the center,
---        and every ~0.1-0.3 s it decides, with some noise, whether it is off enough to correct. A correction is a
---        short smooth burst that covers about 70-95% of the error, so it lands a little short, then corrects again.
---      * a hard speed limit from your own top speed, small tremor, short pauses, and a delay after a kill.
+-- Same page as trigger.lua (same look, same pop-outs, same key box) but for AIM:
+--   [#] Aim Assist          [Mouse2]   [#] = square gradient button (click to turn on / off)
+--   [ ] Require Tool                   the key box on the right: click it, press a key (Esc / Backspace clears)
 --
--- build(page, ctx): ctx = { Make, Theme, Load, Width, Height, NoDragTag }
--- Live settings:  getgenv().Y1_AIM.Key = Enum.KeyCode.E   .FOV = 200   .Speed = 1.2   .Human = 1.5
---                 .TeamCheck = false   .AimPart = "Head" or "HumanoidRootPart"   .Enabled = true / false
--- Needs an executor with mousemoverel for the aimbot part (the trainer works without it).
+-- AIM METHOD
+--   Camera : turns the camera toward the target (CFrame lerp, runs right after the game's camera script).
+--   Mouse  : mouse lock. Moves the real mouse toward the target with the executor's mousemoverel(dx, dy).
+--            Needs mousemoverel; without it the Mouse method falls back to Camera (a warning is printed once).
+--
+-- KEYBIND: any keyboard key, Mouse 2, Mouse 3 and the two mouse SIDE buttons (Mouse4 = back, Mouse5 = forward).
+--   Roblox cannot see the side buttons, so they are read with the executor's iskeypressed / iskeydown (virtual-key
+--   codes 0x05 / 0x06), polled every frame. Without those functions the side buttons cannot be read: remap the side
+--   button to a keyboard key in your mouse software and bind that key instead.
+--   Mode: Hold (aims while the key is held), Toggle, or Always.
+--
+-- TARGETING
+--   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at.
+--   * Target By: Crosshair (closest to the crosshair), Distance (closest in studs) or Health (lowest health).
+--   * Aim Part: Head, Torso or Closest (whichever of the two is nearer the crosshair on screen).
+--   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
+--   * Smoothing: 0 = snap, higher = slower and softer. Auto Lead / Lead predicts where a moving target will be.
+--   * Checks: Visible (wall check), Team, Forcefield, Knocked (zee hood only), Health (minimum %), Distance min/max.
+--
+-- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
+--   * Aim Assist's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
+--   * "mode" and the option rows are drop-downs. Their choices open in their OWN small pop-out under the box.
+--   * Smoothing / Lead / FOV / Distance sliders sit right under their row as  name |bar| - 10 +
+--     (click - / + or hold to repeat, drag the bar, or click the number and type one).
+-- While a pop-out (or a drop-down) is open, everything behind it is locked until you close it.
+-- Click outside to close: a click outside the drop-down closes only the drop-down, a click outside everything
+-- closes both. Escape closes the drop-down first, then the pop-out.
+--
+-- Build signature (what the Hub calls): Aim.build(page, ctx) -> { Api = aim, Unload = fn }
+-- ctx (from the Hub): Make, Theme, NoDragTag
 
-local Module = {}
+local CONFIG = {
+	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
+	TargetMode = "Crosshair", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
+	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = true, Smoothness = 30,
+	VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
+	KnockedCheck = false, AutoLead = false, LeadMs = 40, MaxLeadStuds = 10,
+}
 
-function Module.build(page, ctx)
-	local mk = ctx.Make
-	local T = ctx.Theme or {}
+local RANGES = {
+	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 },
+	Smoothness = { 0, 99 }, LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
+}
+
+local ENUMS = {
+	Mode = { "Hold", "Toggle", "Always" },
+	AimMethod = { "Camera", "Mouse" },
+	AimPart = { "Head", "Torso", "Closest" },
+	TargetMode = { "Crosshair", "Distance", "Health" },
+	CrosshairMode = { "Auto", "Cursor", "Center" },
+}
+
+local BOOLS = {
+	Enabled = true, RequireTool = true, Sticky = true, ShowFov = true, VisibleCheck = true, TeamCheck = true,
+	ForceFieldCheck = true, HealthCheck = true, KnockedCheck = true, AutoLead = true,
+}
+
+-- The mouse side buttons as keybinds. A keybind is normally an Enum.KeyCode or an Enum.UserInputType; a side
+-- button is one of these tables instead (always these same two tables, so == works). vk = Windows virtual-key code.
+--   api:Set("Key", SIDE[1])   or   api:Set("Key", "Mouse4")
+local SIDE = {
+	{ kind = "side", name = "Mouse4", vk = 0x05 }, -- back button
+	{ kind = "side", name = "Mouse5", vk = 0x06 }, -- forward button
+}
+local SIDE_BY_NAME = {}
+for i = 1, #SIDE do
+	SIDE_BY_NAME[SIDE[i].name] = SIDE[i]
+end
+
+---------------------------------------------------------------------
+-- THE ENGINE
+---------------------------------------------------------------------
+local function createAim(userOpts)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
-	local UserInputService = game:GetService("UserInputService")
-	local GuiService = game:GetService("GuiService")
-	local TweenService = game:GetService("TweenService")
-	local CollectionService = game:GetService("CollectionService")
-	local HttpService = game:GetService("HttpService")
-	local Workspace = game:GetService("Workspace")
-	local localPlayer = Players.LocalPlayer
-	local NO_DRAG = ctx.NoDragTag or "HubNoDrag"
+	local UIS = game:GetService("UserInputService")
+	local player = Players.LocalPlayer
+	local STEP_NAME = string.format("Y1AimStep_%d_%d", math.floor(os.clock() * 1000), math.random(1, 1000000))
 
-	local W, H = ctx.Width, ctx.Height
-	local TRIALS = 25
-	local DOT = 34 -- diameter of the target dot in px
-	local GRID = 22 -- grid cell size in px
-	local FILE = "y1_aim_profile.json"
+	local S = {}
+	for k, v in pairs(CONFIG) do
+		S[k] = v
+	end
 
-	local TEXT_ON = T.TEXT_ACTIVE or Color3.fromRGB(255, 255, 255)
-	local TEXT_OFF = T.TEXT_IDLE or Color3.fromRGB(135, 135, 145)
-	local TEXT_HOVER = T.TEXT_HOVER or Color3.fromRGB(195, 195, 205)
-	local LINE = Color3.fromRGB(48, 48, 55)
-	local LINE_ON = Color3.fromRGB(120, 120, 132)
-	local BTN_FILL = Color3.fromRGB(20, 20, 24)
-	local GRID_MINOR = Color3.fromRGB(30, 30, 36)
-	local GRID_MAJOR = Color3.fromRGB(42, 42, 50)
-	local GREEN = Color3.fromRGB(70, 255, 120)
+	local running, armed = true, false
+	local conns, stateCbs, lastNote = {}, {}, ""
+	local target = nil -- { plr, info, part, point, screen, off, dist, health }
+	local lastRef = nil
+	local resX, resY = 0, 0 -- sub-pixel leftovers of the mouse method
 
-	local genv = nil
-	pcall(function()
-		genv = getgenv()
+	local function notify()
+		local key = tostring(S.Enabled) .. tostring(armed) .. tostring(target ~= nil)
+		if key == lastNote then
+			return
+		end
+		lastNote = key
+		for i = 1, #stateCbs do
+			pcall(stateCbs[i], S.Enabled, armed, target ~= nil)
+		end
+	end
+
+	local okM, moveRel = pcall(function()
+		return mousemoverel
 	end)
-
-	-- ---------------------------------------------------------
-	-- settings (shared as getgenv().Y1_AIM so they can be changed live)
-	-- ---------------------------------------------------------
-	local CFG = {
-		Enabled = false,
-		Key = Enum.KeyCode.Q,
-		TeamCheck = true,
-		AimPart = "Head",
-		FOV = 220, -- px around the cursor / crosshair where a target can be picked
-		Speed = 1, -- 1 = your own speed, 1.5 = 50% faster
-		Human = 1, -- how much wander / noise / variation (0.5 = steadier, 2 = sloppier)
-	}
-	if genv then
-		genv.Y1_AIM = CFG
+	if not okM or type(moveRel) ~= "function" then
+		moveRel = nil
 	end
 
-	local Profile = genv and genv.Y1_AIM_PROFILE or nil
-	local loadedFromFile = false
-	if not Profile then
-		pcall(function()
-			if typeof(isfile) == "function" and typeof(readfile) == "function" and isfile(FILE) then
-				local p = HttpService:JSONDecode(readfile(FILE))
-				if type(p) == "table" and type(p.templates) == "table" and #p.templates > 0 and type(p.reaction) == "number" then
-					Profile = p
-					loadedFromFile = true
-				end
-			end
+	-- Reading the mouse side buttons (see the top of the file).
+	local okK, keyPressed = pcall(function()
+		return iskeypressed
+	end)
+	if not okK or type(keyPressed) ~= "function" then
+		okK, keyPressed = pcall(function()
+			return iskeydown
 		end)
 	end
-
-	local conns = {}
-	local function connect(signal, fn)
-		local c = signal:Connect(fn)
-		conns[#conns + 1] = c
-		return c
+	if not okK or type(keyPressed) ~= "function" then
+		keyPressed = nil
 	end
-
-	-- ---------------------------------------------------------
-	-- small ui helpers
-	-- ---------------------------------------------------------
-	local function stroke(obj, color)
-		return mk("UIStroke", {
-			Color = color or LINE, Thickness = 1,
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter,
-		}, obj)
+	local okA, rbxActive = pcall(function()
+		return isrbxactive
+	end)
+	if not okA or type(rbxActive) ~= "function" then
+		rbxActive = nil
 	end
+	local sideFailed = false
 
-	local function label(txt, x, y, w, h, color, align, size, parent)
-		return mk("TextLabel", {
-			BackgroundTransparency = 1, BorderSizePixel = 0, Text = txt, Font = Enum.Font.Gotham,
-			TextSize = size or 12, TextColor3 = color or TEXT_OFF, TextXAlignment = align or Enum.TextXAlignment.Left,
-			TextYAlignment = Enum.TextYAlignment.Center, Active = false,
-			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-		}, parent or page)
-	end
-
-	local function button(txt, x, y, w, h, onClick)
-		local btn = mk("TextButton", {
-			AutoButtonColor = false, Selectable = false, BorderSizePixel = 0, BackgroundColor3 = BTN_FILL,
-			Text = txt, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = TEXT_OFF,
-			Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
-		}, page)
-		local st = stroke(btn)
-		local api = { btn = btn, on = false, hover = false }
-		function api.refresh()
-			btn.TextColor3 = api.on and TEXT_ON or (api.hover and TEXT_HOVER or TEXT_OFF)
-			st.Color = api.on and LINE_ON or LINE
-			btn.BackgroundColor3 = api.on and Color3.fromRGB(30, 30, 36) or (api.hover and Color3.fromRGB(25, 25, 30) or BTN_FILL)
+	-- true / false = the side button is down / up, nil = it cannot be read here
+	local function readSide(sb)
+		if keyPressed == nil or sideFailed then
+			return nil
 		end
-		function api.set(on)
-			api.on = on
-			api.refresh()
-		end
-		function api.setText(t)
-			btn.Text = t
-		end
-		btn.MouseEnter:Connect(function()
-			api.hover = true
-			api.refresh()
-		end)
-		btn.MouseLeave:Connect(function()
-			api.hover = false
-			api.refresh()
-		end)
-		btn.MouseButton1Click:Connect(function()
-			GuiService.SelectedObject = nil
-			onClick()
-		end)
-		return api
-	end
-
-	local function isShown(o)
-		while o do
-			if o:IsA("GuiObject") and not o.Visible then
+		if rbxActive ~= nil then
+			local okW, active = pcall(rbxActive)
+			if okW and active == false then
 				return false
 			end
-			if o:IsA("ScreenGui") then
-				return o.Enabled
+		end
+		local ok, down = pcall(keyPressed, sb.vk)
+		if not ok then
+			sideFailed = true
+			return nil
+		end
+		if type(down) == "number" then
+			return down ~= 0
+		end
+		return down == true
+	end
+
+	local function holdingTool()
+		local char = player.Character
+		return char and char:FindFirstChildOfClass("Tool") or nil
+	end
+
+	local function setArmed(v)
+		if not S.Enabled or not running then
+			v = false
+		end
+		armed = v
+		if not v then
+			target = nil
+			resX, resY = 0, 0
+		end
+		notify()
+	end
+
+	local function refreshArmed()
+		setArmed(S.Enabled and S.Mode == "Always")
+	end
+
+	-- The keybind was pressed / released (by a keyboard key, a mouse button, or a side button).
+	local function bindDown()
+		if not running or not S.Enabled or S.Mode == "Always" then
+			return
+		end
+		setArmed(S.Mode == "Hold" or not armed)
+	end
+
+	local function bindUp()
+		if running and S.Mode == "Hold" then
+			setArmed(false)
+		end
+	end
+
+	-- A side button never arrives as an input event, so while one is the keybind it is checked every frame.
+	local sideDown = false
+	local function pollSide()
+		local key = S.Key
+		if type(key) ~= "table" then
+			sideDown = false
+			return
+		end
+		local down = readSide(key)
+		if down == nil then
+			return
+		end
+		if down and not sideDown then
+			sideDown = true
+			bindDown()
+		elseif not down and sideDown then
+			sideDown = false
+			bindUp()
+		end
+	end
+
+	---------------------------------------------------------------------
+	-- checks
+	---------------------------------------------------------------------
+	local clsCache = {}
+
+	local function isKnocked(char)
+		local be = char:FindFirstChild("BodyEffects")
+		if be == nil then
+			local folder = workspace:FindFirstChild("Players")
+			local model = folder and folder:FindFirstChild(char.Name)
+			be = model and model:FindFirstChild("BodyEffects")
+		end
+		local ko = be and be:FindFirstChild("K.O")
+		return (ko and ko:IsA("BoolValue") and ko.Value) or false
+	end
+
+	-- "ok" = can be aimed at, anything else = not a target
+	local function classify(plr, char, hum)
+		local c = clsCache[char]
+		if c ~= nil then
+			return c
+		end
+		local result = "ok"
+		if hum.Health <= 0 or (S.KnockedCheck and isKnocked(char)) then
+			result = "skip"
+		elseif S.TeamCheck and plr.Team ~= nil and plr.Team == player.Team then
+			result = "block"
+		elseif S.ForceFieldCheck and char:FindFirstChildOfClass("ForceField") then
+			result = "block"
+		elseif S.HealthCheck then
+			local maxHp = hum.MaxHealth
+			if maxHp <= 0 then
+				maxHp = 100
 			end
-			o = o.Parent
+			if hum.Health / maxHp * 100 < S.MinHealth then
+				result = "block"
+			end
+		end
+		clsCache[char] = result
+		return result
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.IgnoreWater = true
+	local exBuf = {}
+
+	-- true when nothing solid is between origin and point (other players and invisible parts do not count)
+	local function visible(origin, point, char)
+		local d = point - origin
+		local m = d.Magnitude
+		if m < 0.1 then
+			return true
+		end
+		local dir = d.Unit * (m + 1.5)
+		table.clear(exBuf)
+		if player.Character then
+			exBuf[1] = player.Character
+		end
+		for _ = 1, 10 do
+			rayParams.FilterDescendantsInstances = exBuf
+			local res = workspace:Raycast(origin, dir, rayParams)
+			if res == nil then
+				return true
+			end
+			local inst = res.Instance
+			if inst:IsDescendantOf(char) then
+				return true
+			end
+			local model = inst:FindFirstAncestorOfClass("Model")
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
+			if hum then
+				exBuf[#exBuf + 1] = model
+			elseif inst.Transparency >= 0.95 and not inst.CanCollide then
+				exBuf[#exBuf + 1] = inst
+			else
+				return false
+			end
 		end
 		return false
 	end
 
-	-- ---------------------------------------------------------
-	-- layout
-	-- ---------------------------------------------------------
-	local areaTop = 28
-	local areaH = math.max(130, H - 264)
-
-	label("Aim trainer", 0, 0, W - 70, 16, TEXT_ON, Enum.TextXAlignment.Left, 12)
-	local countLbl = label("0 / " .. TRIALS, W - 70, 0, 70, 16, TEXT_OFF, Enum.TextXAlignment.Right, 12)
-	local barBg = mk("Frame", { BackgroundColor3 = Color3.fromRGB(20, 20, 24), BorderSizePixel = 0, Position = UDim2.fromOffset(0, 19), Size = UDim2.fromOffset(W, 4) }, page)
-	stroke(barBg)
-	local barFill = mk("Frame", { BackgroundColor3 = TEXT_ON, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0) }, barBg)
-
-	-- the training area: dark box with the soft gradient, grid lines inside
-	local area = mk("Frame", {
-		Name = "TrainArea", BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, Active = true, ClipsDescendants = true,
-		Position = UDim2.fromOffset(0, areaTop), Size = UDim2.fromOffset(W, areaH),
-	}, page)
-	mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(24, 24, 28), Color3.fromRGB(10, 10, 12)) }, area)
-	stroke(area)
-	CollectionService:AddTag(area, NO_DRAG)
-
-	local gridHolder = mk("Frame", { Name = "Grid", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 1, Active = false }, area)
-	local n = 0
-	for x = 0, W, GRID do
-		mk("Frame", {
-			BackgroundColor3 = (n % 4 == 0) and GRID_MAJOR or GRID_MINOR, BorderSizePixel = 0, ZIndex = 1, Active = false,
-			Position = UDim2.fromOffset(x, 0), Size = UDim2.fromOffset(1, areaH),
-		}, gridHolder)
-		n = n + 1
-	end
-	n = 0
-	for y = 0, areaH, GRID do
-		mk("Frame", {
-			BackgroundColor3 = (n % 4 == 0) and GRID_MAJOR or GRID_MINOR, BorderSizePixel = 0, ZIndex = 1, Active = false,
-			Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(W, 1),
-		}, gridHolder)
-		n = n + 1
-	end
-
-	local caption = label("Click the dot", 6, 4, W - 12, 14, TEXT_OFF, Enum.TextXAlignment.Left, 11, area)
-	caption.ZIndex = 8
-
-	-- the target dot
-	local dot = mk("TextButton", {
-		Name = "Target", AutoButtonColor = false, Selectable = false, Text = "", BackgroundColor3 = Color3.fromRGB(240, 240, 246),
-		BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(DOT, DOT), Visible = false, ZIndex = 6,
-	}, area)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
-	stroke(dot, Color3.fromRGB(150, 150, 165))
-	local dotScale = mk("UIScale", { Scale = 1 }, dot)
-	local dotCore = mk("Frame", {
-		BackgroundColor3 = Color3.fromRGB(13, 13, 15), BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(4, 4), ZIndex = 7, Active = false,
-	}, dot)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dotCore)
-
-	-- a small marker that follows the mouse inside the area, so you can see it is being tracked
-	local marker = mk("Frame", {
-		BackgroundColor3 = TEXT_ON, BackgroundTransparency = 0.35, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(5, 5), ZIndex = 9, Visible = false, Active = false,
-	}, area)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, marker)
-
-	local pathsHolder = mk("Frame", { Name = "Paths", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 4, Active = false }, area)
-
-	-- buttons, stats
-	local y = areaTop + areaH + 8
-	local half = math.floor((W - 6) / 2)
-	local showPaths = true
-	local restartBtn = button("Restart", 0, y, half, 22, function() end)
-	local pathsBtn = button("Paths: on", half + 6, y, W - half - 6, 22, function() end)
-	pathsBtn.set(true)
-	y = y + 22 + 6
-
-	local statsLbl = label("", 0, y, W, 50, TEXT_OFF, Enum.TextXAlignment.Left, 11)
-	statsLbl.TextWrapped = true
-	statsLbl.TextYAlignment = Enum.TextYAlignment.Top
-	y = y + 50 + 6
-
-	label("Aimbot (humanized)", 0, y, W, 14, TEXT_ON, Enum.TextXAlignment.Left, 12)
-	y = y + 14 + 4
-
-	local aimBtn = button("Aimbot: OFF  [Q]", 0, y, W, 22, function() end)
-	y = y + 22 + 4
-
-	local teamBtn = button("Team check", 0, y, half, 22, function() end)
-	local partBtn = button("Aim: Head", half + 6, y, W - half - 6, 22, function() end)
-	y = y + 22 + 4
-
-	local function stepper(yy, fmt, get, set, lo, hi, step)
-		local lbl = label("", 26, yy, W - 52, 22, TEXT_OFF, Enum.TextXAlignment.Center, 12)
-		local function refresh()
-			lbl.Text = fmt(get())
+	local function refPoint(cam)
+		local m = S.CrosshairMode
+		if m == "Center" or (m == "Auto" and UIS.MouseBehavior == Enum.MouseBehavior.LockCenter) then
+			local vs = cam.ViewportSize
+			return Vector2.new(vs.X / 2, vs.Y / 2)
 		end
-		local function snap(v)
-			return math.clamp(math.floor(v / step + 0.5) * step, lo, hi)
-		end
-		button("-", 0, yy, 22, 22, function()
-			set(snap(get() - step))
-			refresh()
-		end)
-		button("+", W - 22, yy, 22, 22, function()
-			set(snap(get() + step))
-			refresh()
-		end)
-		refresh()
+		return UIS:GetMouseLocation()
 	end
 
-	stepper(y, function(v)
-		return string.format("FOV  %d px", v)
-	end, function()
-		return CFG.FOV
-	end, function(v)
-		CFG.FOV = v
-	end, 60, 600, 20)
-	y = y + 22 + 4
-	stepper(y, function(v)
-		return string.format("Speed  %.1fx", v)
-	end, function()
-		return CFG.Speed
-	end, function(v)
-		CFG.Speed = v
-	end, 0.5, 2, 0.1)
-	y = y + 22 + 4
-	stepper(y, function(v)
-		return string.format("Human  %.1fx", v)
-	end, function()
-		return CFG.Human
-	end, function(v)
-		CFG.Human = v
-	end, 0.5, 2, 0.1)
+	local function originPos(cam)
+		local char = player.Character
+		local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+		return rootPart and rootPart.Position or cam.CFrame.Position
+	end
 
-	-- ---------------------------------------------------------
-	-- drawing helpers
-	-- ---------------------------------------------------------
-	local function line(parent, a, b, color, thick, z, transp)
-		local d = b - a
-		local len = d.Magnitude
-		if len < 0.5 then
+	local pingMs, pingAt = 0, -10
+	local function readPing(now)
+		if now - pingAt < 0.5 then
 			return
 		end
-		mk("Frame", {
-			BackgroundColor3 = color, BackgroundTransparency = transp or 0, BorderSizePixel = 0, Active = false,
-			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2),
-			Size = UDim2.fromOffset(len + 0.5, thick), Rotation = math.deg(math.atan2(d.Y, d.X)), ZIndex = z,
-		}, parent)
-	end
-
-	local function mouseInArea()
-		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
-		return m - area.AbsolutePosition
-	end
-
-	-- ---------------------------------------------------------
-	-- the profile: everything learned from the 25 paths
-	-- ---------------------------------------------------------
-	local function avg(list, default)
-		if #list == 0 then
-			return default
-		end
-		local s = 0
-		for _, v in ipairs(list) do
-			s = s + v
-		end
-		return s / #list
-	end
-
-	local function computeProfile(list)
-		local reacts, mts, ids, arcs, osAmts, tremors, misses, peaks = {}, {}, {}, {}, {}, {}, {}, {}
-		local templates = {}
-		local valid, signPos, osCount = 0, 0, 0
-
-		for _, tr in ipairs(list) do
-			local v = tr.target - tr.start
-			local D = v.Magnitude
-			local smp = tr.samples
-			if D >= 50 and #smp >= 4 then
-				valid = valid + 1
-				local dir = v.Unit
-				local perp = Vector2.new(-dir.Y, dir.X)
-
-				-- reaction: when the mouse first left the start point
-				local t0 = tr.time
-				for _, s in ipairs(smp) do
-					if (s.p - tr.start).Magnitude >= 4 then
-						t0 = s.t
-						break
-					end
-				end
-				t0 = math.clamp(t0, 0.1, math.max(tr.time - 0.05, 0.1))
-				reacts[#reacts + 1] = t0
-				mts[#mts + 1] = math.max(tr.time - t0, 0.05)
-				ids[#ids + 1] = math.log(D / DOT + 1, 2)
-
-				-- the move itself, as a shape: time since the move started, progress along the line (u) and
-				-- sideways (l), both as a fraction of the distance. This is what the aimbot replays.
-				local pts, base = {}, nil
-				local umax, lmax, lsign = 0, 0, 1
-				for _, s in ipairs(smp) do
-					if s.t >= t0 then
-						base = base or s.t
-						local d = s.p - tr.start
-						local u, l = d:Dot(dir) / D, d:Dot(perp) / D
-						pts[#pts + 1] = { s.t - base, u, l }
-						if u > umax then
-							umax = u
-						end
-						if math.abs(l) > lmax then
-							lmax = math.abs(l)
-							lsign = l >= 0 and 1 or -1
-						end
-					end
-				end
-				if #pts >= 3 and pts[#pts][1] > 0.04 then
-					templates[#templates + 1] = { D = D, T = pts[#pts][1], pts = pts }
-				end
-				arcs[#arcs + 1] = lmax
-				if lsign > 0 then
-					signPos = signPos + 1
-				end
-				if umax - 1 > 0.03 then
-					osCount = osCount + 1
-					osAmts[#osAmts + 1] = math.min(umax - 1, 0.25)
-				end
-
-				-- tremor: sideways wobble that is not part of the curve
-				local sum, cnt = 0, 0
-				for i = 2, #smp - 1 do
-					if smp[i].t >= t0 then
-						local r = smp[i].p - (smp[i - 1].p + smp[i + 1].p) * 0.5
-						sum = sum + math.abs(r:Dot(perp))
-						cnt = cnt + 1
-					end
-				end
-				if cnt > 0 then
-					tremors[#tremors + 1] = sum / cnt * 0.5
-				end
-
-				-- top speed: the fastest stretch of at least 60 ms
-				local peak = 0
-				for i = 1, #smp do
-					if smp[i].t >= t0 then
-						for j = i + 1, #smp do
-							local dtj = smp[j].t - smp[i].t
-							if dtj >= 0.06 then
-								local sp = (smp[j].p - smp[i].p).Magnitude / dtj
-								if sp > peak then
-									peak = sp
-								end
-								break
-							end
-						end
-					end
-				end
-				peaks[#peaks + 1] = peak
-			end
-			misses[#misses + 1] = (tr.click - tr.target).Magnitude
-		end
-
-		local prof = { trials = #list, valid = valid, templates = templates }
-		prof.reaction = math.clamp(avg(reacts, 0.22), 0.1, 0.8)
-
-		-- move time = a + b * log2(distance / width + 1)  (Fitts' law), fitted to your moves
-		local mtAvg, idAvg = avg(mts, 0.35), avg(ids, 2)
-		local a, b = 0.1, (mtAvg - 0.1) / math.max(idAvg, 0.5)
-		if valid >= 8 then
-			local cov, var = 0, 0
-			for i = 1, #ids do
-				cov = cov + (ids[i] - idAvg) * (mts[i] - mtAvg)
-				var = var + (ids[i] - idAvg) ^ 2
-			end
-			if var > 0.05 then
-				local bb = cov / var
-				if bb > 0.03 and bb < 0.4 then
-					b = bb
-					a = mtAvg - bb * idAvg
-				end
-			end
-		end
-		prof.a = math.clamp(a, 0, 0.3)
-		prof.b = math.clamp(b, 0.03, 0.4)
-
-		prof.arc = math.clamp(avg(arcs, 0.05), 0, 0.3)
-		prof.signBias = valid > 0 and math.clamp(signPos / valid, 0.15, 0.85) or 0.5
-		prof.osProb = valid > 0 and (osCount / valid) or 0.1
-		prof.osAmt = avg(osAmts, 0.05)
-		prof.tremor = math.clamp(avg(tremors, 0.6), 0, 2.5)
-		prof.miss = math.clamp(avg(misses, 5), 1, 20)
-		prof.peak = math.clamp(avg(peaks, 1500) * 1.3, 500, 8000)
-		return prof
-	end
-
-	local function refreshStats()
-		if not Profile then
-			statsLbl.Text = "No profile yet. Hit " .. TRIALS .. " dots and the aimbot learns how you move."
-			return
-		end
-		statsLbl.Text = string.format(
-			"reaction %d ms   move %.2f + %.2f * ID s\ntop speed %d px/s   arc %.1f%%   overshoot %d%%\ntremor %.2f px   miss %.1f px   (%d moves kept)",
-			math.floor(Profile.reaction * 1000 + 0.5), Profile.a, Profile.b, math.floor(Profile.peak + 0.5), Profile.arc * 100,
-			math.floor(Profile.osProb * 100 + 0.5), Profile.tremor, Profile.miss, #Profile.templates
-		)
-	end
-
-	-- ---------------------------------------------------------
-	-- trainer
-	-- ---------------------------------------------------------
-	local data = {}
-	local state = { pending = true, active = false, samples = {}, startPos = Vector2.zero, dotPos = Vector2.zero, spawnT = 0, prev = nil }
-
-	local function updateCounter()
-		countLbl.Text = #data .. " / " .. TRIALS
-		barFill.Size = UDim2.new(math.clamp(#data / TRIALS, 0, 1), 0, 1, 0)
-	end
-
-	local function clearPaths()
-		for _, c in ipairs(pathsHolder:GetChildren()) do
-			c:Destroy()
-		end
-	end
-
-	local function drawPaths()
-		clearPaths()
-		for _, tr in ipairs(data) do
-			local last = nil
-			for i, s in ipairs(tr.samples) do
-				if not last or (s.p - last).Magnitude >= 3 or i == #tr.samples then
-					if last then
-						line(pathsHolder, last, s.p, GREEN, 2, 4, 0.15)
-					end
-					last = s.p
-				end
-			end
-			local mark = mk("Frame", {
-				BackgroundColor3 = TEXT_ON, BackgroundTransparency = 0.3, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromOffset(tr.target.X, tr.target.Y), Size = UDim2.fromOffset(5, 5), ZIndex = 5, Active = false,
-			}, pathsHolder)
-			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, mark)
-		end
-	end
-
-	local function finish()
-		state.active = false
-		dot.Visible = false
-		marker.Visible = false
-		caption.Text = "Done. Your paths in green. Press Q for the aimbot."
-		caption.TextColor3 = GREEN
-		drawPaths()
-		pathsHolder.Visible = showPaths
-		Profile = computeProfile(data)
-		if genv then
-			genv.Y1_AIM_PROFILE = Profile
-		end
+		pingAt = now
 		pcall(function()
-			if typeof(writefile) == "function" then
-				writefile(FILE, HttpService:JSONEncode(Profile))
-			end
+			pingMs = game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
 		end)
-		refreshStats()
 	end
 
-	local function spawnDot()
-		local aw, ah = area.AbsoluteSize.X, area.AbsoluteSize.Y
-		local pos
-		for _ = 1, 30 do
-			local c = Vector2.new(math.random(DOT, math.max(DOT + 1, aw - DOT)), math.random(DOT, math.max(DOT + 1, ah - DOT)))
-			pos = c
-			if not state.prev or (c - state.prev).Magnitude >= 90 then
-				break
-			end
+	local function leadSeconds()
+		local ms = S.LeadMs
+		if S.AutoLead then
+			ms = ms + pingMs * 0.5
 		end
-		dot.Position = UDim2.fromOffset(pos.X, pos.Y)
-		dot.Visible = true
-		dotScale.Scale = 0.4
-		TweenService:Create(dotScale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-
-		state.dotPos = pos
-		state.spawnT = os.clock()
-		state.startPos = mouseInArea()
-		state.samples = { { t = 0, p = state.startPos } }
-		state.active = true
-		state.pending = false
+		return ms / 1000
 	end
 
-	dot.MouseButton1Down:Connect(function()
-		if not state.active then
-			return
+	local function leadVector(root, lead)
+		local vel = root.AssemblyLinearVelocity
+		if lead <= 0 or vel.Magnitude < 1 then
+			return Vector3.new(0, 0, 0)
 		end
-		local t = os.clock() - state.spawnT
-		local p = mouseInArea()
-		state.samples[#state.samples + 1] = { t = t, p = p }
-		data[#data + 1] = { samples = state.samples, start = state.startPos, target = state.dotPos, time = t, click = p }
-		state.prev = state.dotPos
-		state.active = false
-		updateCounter()
-		if #data >= TRIALS then
-			finish()
-		else
-			spawnDot()
+		local a = vel * lead
+		if a.Magnitude > S.MaxLeadStuds then
+			a = a.Unit * S.MaxLeadStuds
 		end
-	end)
-
-	-- ---------------------------------------------------------
-	-- aimbot
-	-- ---------------------------------------------------------
-	local plan = nil
-	local acc = Vector2.zero
-	local gainK, gainNum, gainDen = 1, 0, 0 -- screen px the view moves per mouse px (learned while moving)
-	local lastApplied, ePrev = Vector2.zero, nil
-	local idleUntil, flashUntil = 0, 0
-	local lastTemplate = nil
-
-	local function gauss()
-		return math.sqrt(-2 * math.log(math.max(math.random(), 1e-6))) * math.cos(2 * math.pi * math.random())
+		return a
 	end
 
-	local function moveMouse(dx, dy)
-		if typeof(mousemoverel) == "function" then
-			pcall(mousemoverel, dx, dy)
-		end
-	end
-
-	local function setEnabled(on)
-		if on and not Profile then
-			statsLbl.Text = "Train first: hit all " .. TRIALS .. " dots, then press Q."
-			flashUntil = os.clock() + 2.5
-			return
-		end
-		if on and typeof(mousemoverel) ~= "function" then
-			statsLbl.Text = "This executor has no mousemoverel, so the aimbot cannot move the mouse."
-			flashUntil = os.clock() + 3
-			return
-		end
-		CFG.Enabled = on
-		plan = nil
-		acc = Vector2.zero
-		ePrev, lastApplied = nil, Vector2.zero
-		aimBtn.set(on)
-		aimBtn.setText(on and "Aimbot: ON  [Q]" or "Aimbot: OFF  [Q]")
-	end
-
-	local function restart()
-		data = {}
-		clearPaths()
-		Profile = nil
-		if genv then
-			genv.Y1_AIM_PROFILE = nil
-		end
-		pcall(function()
-			if typeof(isfile) == "function" and typeof(delfile) == "function" and isfile(FILE) then
-				delfile(FILE)
-			end
-		end)
-		CFG.Enabled = false
-		plan = nil
-		aimBtn.set(false)
-		aimBtn.setText("Aimbot: OFF  [Q]")
-		state.prev = nil
-		state.active = false
-		state.pending = true
-		dot.Visible = false
-		caption.Text = "Click the dot"
-		caption.TextColor3 = TEXT_OFF
-		updateCounter()
-		refreshStats()
-	end
-
-	restartBtn.btn.MouseButton1Click:Connect(restart)
-	pathsBtn.btn.MouseButton1Click:Connect(function()
-		showPaths = not showPaths
-		pathsHolder.Visible = showPaths
-		pathsBtn.set(showPaths)
-		pathsBtn.setText(showPaths and "Paths: on" or "Paths: off")
-	end)
-	aimBtn.btn.MouseButton1Click:Connect(function()
-		setEnabled(not CFG.Enabled)
-	end)
-	teamBtn.set(CFG.TeamCheck)
-	teamBtn.btn.MouseButton1Click:Connect(function()
-		CFG.TeamCheck = not CFG.TeamCheck
-		teamBtn.set(CFG.TeamCheck)
-	end)
-	partBtn.btn.MouseButton1Click:Connect(function()
-		CFG.AimPart = (CFG.AimPart == "Head") and "HumanoidRootPart" or "Head"
-		partBtn.setText(CFG.AimPart == "Head" and "Aim: Head" or "Aim: Body")
-	end)
-
-	connect(UserInputService.InputBegan, function(input, processed)
-		if processed then
-			return
-		end
-		if input.KeyCode == CFG.Key then
-			setEnabled(not CFG.Enabled)
-		end
-	end)
-
-	local function sameTeam(p)
-		if not CFG.TeamCheck then
-			return false
-		end
-		if p.Team ~= nil and localPlayer.Team ~= nil then
-			return p.Team == localPlayer.Team
-		end
-		return false
-	end
-
-	local function targetPart(p)
-		local char = p.Character
+	local infoCache = {}
+	local function getInfo(plr)
+		local char = plr.Character
 		if not char then
 			return nil
 		end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then
+		local c = infoCache[plr]
+		if c and c.char == char and c.hum.Parent == char and c.root.Parent == char then
+			return c
+		end
+		local hum, root = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart")
+		if not hum or not root then
 			return nil
 		end
-		return char:FindFirstChild(CFG.AimPart) or char:FindFirstChild("HumanoidRootPart")
+		c = { plr = plr, char = char, hum = hum, root = root }
+		infoCache[plr] = c
+		return c
+	end
+	conns[#conns + 1] = Players.PlayerRemoving:Connect(function(plr)
+		infoCache[plr] = nil
+	end)
+
+	-- the part to aim at (and where it will be), or nil
+	local function pickPart(cam, info, ref)
+		local head = info.char:FindFirstChild("Head")
+		local torso = info.char:FindFirstChild("UpperTorso") or info.char:FindFirstChild("Torso") or info.root
+		local want = S.AimPart
+		if want == "Head" then
+			return head or torso
+		elseif want == "Torso" then
+			return torso or head
+		end
+		-- Closest: whichever of head / torso is nearer the crosshair on screen
+		local best, bestOff = nil, nil
+		local options = { head, torso }
+		for i = 1, 2 do
+			local p = options[i]
+			if p then
+				local v = cam:WorldToViewportPoint(p.Position)
+				local off = (Vector2.new(v.X, v.Y) - ref).Magnitude
+				if bestOff == nil or off < bestOff then
+					best, bestOff = p, off
+				end
+			end
+		end
+		return best
 	end
 
-	local function screenOf(p, cam)
-		local part = targetPart(p)
+	-- full check of one player: returns a target record, or nil when the player can not be aimed at right now
+	local function evaluate(cam, plr, info, ref, myPos, camPos, lead)
+		if classify(plr, info.char, info.hum) ~= "ok" then
+			return nil
+		end
+		local d = (info.root.Position - myPos).Magnitude
+		if d < S.MinDist or d > S.MaxDist then
+			return nil
+		end
+		local part = pickPart(cam, info, ref)
 		if not part then
 			return nil
 		end
-		local sp = cam:WorldToViewportPoint(part.Position)
-		if sp.Z <= 0 then
+		local point = part.Position + leadVector(info.root, lead)
+		local v = cam:WorldToViewportPoint(point)
+		if v.Z <= 0 then
 			return nil
 		end
-		return Vector2.new(sp.X, sp.Y)
-	end
-
-	local function cursorPos(cam)
-		if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
-			return cam.ViewportSize / 2
+		local screen = Vector2.new(v.X, v.Y)
+		local off = (screen - ref).Magnitude
+		if off > S.FovPx then
+			return nil
 		end
-		return UserInputService:GetMouseLocation()
+		if S.VisibleCheck and not visible(camPos, point, info.char) then
+			return nil
+		end
+		return { plr = plr, info = info, part = part, point = point, screen = screen, off = off, dist = d, health = info.hum.Health }
 	end
 
-	local function pickTarget(cam, cursor)
-		local best, bestPos, bestD = nil, nil, nil
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= localPlayer and not sameTeam(p) then
-				local pos = screenOf(p, cam)
-				if pos then
-					local d = (pos - cursor).Magnitude
-					if d <= CFG.FOV and (not bestD or d < bestD) then
-						best, bestPos, bestD = p, pos, d
-					end
-				end
+	local function score(t)
+		if S.TargetMode == "Distance" then
+			return t.dist
+		elseif S.TargetMode == "Health" then
+			return t.health
+		end
+		return t.off
+	end
+
+	local function applyAim(cam, t, ref, dt)
+		local sm = math.clamp(S.Smoothness, 0, 99) / 100
+		local a = 1 - sm ^ (dt * 60)
+		if S.AimMethod == "Mouse" and moveRel ~= nil then
+			resX = resX + (t.screen.X - ref.X) * a
+			resY = resY + (t.screen.Y - ref.Y) * a
+			local mx = resX >= 0 and math.floor(resX) or math.ceil(resX)
+			local my = resY >= 0 and math.floor(resY) or math.ceil(resY)
+			resX, resY = resX - mx, resY - my
+			if mx ~= 0 or my ~= 0 then
+				pcall(moveRel, mx, my)
 			end
+		else
+			local cf = cam.CFrame
+			cam.CFrame = cf:Lerp(CFrame.lookAt(cf.Position, t.point), a)
 		end
-		return best, bestPos
 	end
 
-	-- a move that did not come from the trainer: minimum-jerk shape, used only if no recorded move exists
-	local function synthTemplate()
-		local pts = {}
-		for i = 0, 20 do
-			local x = i / 20
-			pts[#pts + 1] = { x * 0.3, 10 * x ^ 3 - 15 * x ^ 4 + 6 * x ^ 5, 0.04 * math.sin(math.pi * x) }
-		end
-		return { D = 200, T = 0.3, pts = pts }
-	end
-
-	-- one of YOUR recorded moves, picked at random from the ones closest in distance (never the same twice in a row)
-	local function pickTemplate(D0)
-		local list = Profile.templates
-		if type(list) ~= "table" or #list == 0 then
-			return synthTemplate()
-		end
-		local ranked = {}
-		for i, tm in ipairs(list) do
-			ranked[i] = { tm = tm, d = math.abs(math.log(math.max(tm.D, 1) / math.max(D0, 1))) }
-		end
-		table.sort(ranked, function(a, b)
-			return a.d < b.d
-		end)
-		local cnt = math.min(6, #ranked)
-		local idx = math.random(1, cnt)
-		if cnt > 1 and ranked[idx].tm == lastTemplate then
-			idx = idx % cnt + 1
-		end
-		lastTemplate = ranked[idx].tm
-		return lastTemplate
-	end
-
-	local function sampleTemplate(tm, tau)
-		local pts = tm.pts
-		if tau <= 0 then
-			return pts[1][2], pts[1][3]
-		end
-		for i = 2, #pts do
-			local b = pts[i]
-			if tau <= b[1] then
-				local a = pts[i - 1]
-				local span = b[1] - a[1]
-				local f = span > 0 and (tau - a[1]) / span or 1
-				return a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f
+	local function step(dt, now)
+		if not running or not armed then
+			if target ~= nil then
+				target = nil
+				notify()
 			end
-		end
-		local last = pts[#pts]
-		return last[2], last[3]
-	end
-
-	local function fitts(D)
-		return Profile.a + Profile.b * math.log(D / 24 + 1, 2)
-	end
-
-	local function newPlan(target, pos, cursor)
-		local rnd = math.random
-		local Hm = CFG.Human
-		local D0 = math.max((pos - cursor).Magnitude, 8)
-		local tm = pickTemplate(D0)
-
-		-- how long the move takes: your Fitts' law time for this distance, with the pace of the recorded move
-		local own = math.max(fitts(math.max(tm.D, 1)), 0.05)
-		local want = fitts(D0) * (0.85 + 0.3 * rnd()) * math.clamp(tm.T / own, 0.7, 1.4) ^ 0.5 / math.max(CFG.Speed, 0.1)
-		local ts = math.clamp(want, 0.08, 1.5) / tm.T
-
-		local delay = Profile.reaction * (0.75 + 0.5 * rnd())
-		if rnd() < 0.4 then
-			delay = delay + 0.05 + 0.1 * rnd() -- sometimes it takes a moment longer to react
-		end
-
-		local endErr = Vector2.zero
-		if rnd() < 0.1 * Hm then -- now and then the move lands clearly off and has to be corrected
-			local ang = rnd() * math.pi * 2
-			endErr = Vector2.new(math.cos(ang), math.sin(ang)) * Profile.miss * (1.5 + 2 * rnd())
-		end
-
-		return {
-			target = target, tm = tm, ts = ts, tStart = os.clock() + delay, applied = Vector2.zero,
-			ls = (0.8 + 0.4 * rnd()) * ((rnd() < 0.12) and -1 or 1), endErr = endErr,
-			drift = Vector2.new(gauss(), gauss()) * Profile.miss * 0.4 * Hm,
-			stage = 1, burst = nil, nextDecision = 0,
-			seedA = rnd() * 50 + 0.37, seedB = rnd() * 50 + 0.71,
-		}
-	end
-
-	local function aimStep(dt)
-		if not CFG.Enabled or not Profile then
-			plan = nil
 			return
 		end
-		if UserInputService:GetFocusedTextBox() then
-			return
-		end
-		local cam = Workspace.CurrentCamera
+		local cam = workspace.CurrentCamera
 		if not cam then
 			return
 		end
-		dt = math.min(dt, 0.05)
-		local now = os.clock()
-		if now < idleUntil then
+		if S.RequireTool and holdingTool() == nil then
+			target = nil
+			notify()
 			return
 		end
-		local Hm = CFG.Human
-		local cursor = cursorPos(cam)
+		table.clear(clsCache)
+		readPing(now)
+		local ref, myPos, camPos, lead = refPoint(cam), originPos(cam), cam.CFrame.Position, leadSeconds()
+		lastRef = ref
 
-		-- the target: keep it while it is alive and near; when it is gone, wait a human moment before the next one
-		local aimRaw = nil
-		if plan then
-			aimRaw = screenOf(plan.target, cam)
-			if not aimRaw or (aimRaw - cursor).Magnitude > CFG.FOV * 1.6 then
-				plan = nil
-				idleUntil = now + 0.15 + math.random() * 0.25
-				return
+		local best = nil
+		if S.Sticky and target and target.plr.Parent then
+			local info = getInfo(target.plr)
+			if info then
+				best = evaluate(cam, target.plr, info, ref, myPos, camPos, lead)
 			end
 		end
-		if not plan then
-			local target, pos = pickTarget(cam, cursor)
-			if not target then
-				return
-			end
-			plan = newPlan(target, pos, cursor)
-			aimRaw = pos
-			ePrev, lastApplied = nil, Vector2.zero
-		end
-
-		-- learn the mouse gain: how many screen px the aim point moved for the mouse px that were sent last frame
-		local eRaw = aimRaw - cursor
-		if ePrev and lastApplied.Magnitude >= 1.5 then
-			gainNum = gainNum * 0.97 + (ePrev - eRaw):Dot(lastApplied)
-			gainDen = gainDen * 0.97 + lastApplied:Dot(lastApplied)
-			if gainDen > 60 then
-				gainK = math.clamp(gainNum / gainDen, 0.15, 5)
-			end
-		end
-		ePrev = eRaw
-
-		-- the aim point is never held on the exact center: it wanders around it (slow random walk)
-		local sigma = Profile.miss * 0.5 * Hm
-		plan.drift = plan.drift + (-plan.drift / 0.7) * dt + Vector2.new(gauss(), gauss()) * sigma * math.sqrt(2 * dt / 0.7)
-
-		local e = aimRaw + plan.drift - cursor
-		if now < plan.tStart then
-			return -- reacting
-		end
-
-		local moveScreen = Vector2.zero
-		if plan.stage == 1 then
-			-- replay one of your own moves, measured against the target as it is right now
-			local tm = plan.tm
-			local tau = (now - plan.tStart) / plan.ts
-			local u, l = sampleTemplate(tm, tau)
-			local etot = e + plan.applied * gainK -- the whole way from where the move started to the target
-			local dn = etot.Magnitude
-			if dn > 0.5 then
-				local dirN = etot / dn
-				local perpN = Vector2.new(-dirN.Y, dirN.X)
-				local w = math.clamp(tau / tm.T, 0, 1)
-				local desired = dirN * (u * dn) + perpN * (l * dn * plan.ls) + plan.endErr * (w * w)
-				moveScreen = desired - plan.applied * gainK
-			end
-			if tau >= tm.T then
-				plan.stage = 2
-				plan.nextDecision = now + 0.05 + math.random() * 0.08
-			end
-		else
-			-- holding: short smooth correction bursts, decided every ~0.1-0.3 s from a noisy look at the error
-			if plan.burst then
-				local b = plan.burst
-				local tn = math.clamp((now - b.t0) / b.dur, 0, 1)
-				local mj = tn * tn * tn * (10 - 15 * tn + 6 * tn * tn) -- minimum jerk
-				moveScreen = b.vec * (mj - b.mj)
-				b.mj = mj
-				if tn >= 1 then
-					plan.burst = nil
-					plan.nextDecision = now + 0.06 + math.random() * 0.16
-				end
-			elseif now >= plan.nextDecision then
-				local seen = e + Vector2.new(gauss(), gauss()) * (0.04 * e.Magnitude + Profile.miss * 0.15) * Hm
-				local dz = (2 + Profile.miss * 0.35) * (0.7 + 0.6 * math.random())
-				if seen.Magnitude > dz then
-					local vec = seen * (0.7 + 0.25 * math.random()) -- covers most of it, lands a little short
-					local dur = math.clamp(0.06 + 0.0012 * vec.Magnitude, 0.06, 0.2) / math.max(CFG.Speed, 0.1)
-					plan.burst = { t0 = now, dur = dur, vec = vec, mj = 0 }
-				else
-					plan.nextDecision = now + 0.08 + math.random() * 0.14
-					if math.random() < 0.04 then
-						plan.nextDecision = plan.nextDecision + 0.2 + math.random() * 0.3 -- a short pause
+		if best == nil then
+			local bestScore = nil
+			local all = Players:GetPlayers()
+			for i = 1, #all do
+				local plr = all[i]
+				local info = plr ~= player and getInfo(plr)
+				if info then
+					local t = evaluate(cam, plr, info, ref, myPos, camPos, lead)
+					if t then
+						local sc = score(t)
+						if bestScore == nil or sc < bestScore then
+							best, bestScore = t, sc
+						end
 					end
 				end
 			end
 		end
 
-		-- to mouse pixels, tremor, speed limit
-		local move = moveScreen / gainK
-		local tt = now
-		move = move + Vector2.new(math.noise(tt * 8, plan.seedA, 0), math.noise(tt * 8, plan.seedB, 1)) * Profile.tremor * Hm * 0.9
-		local cap = Profile.peak * dt * 1.2 * math.max(CFG.Speed, 1)
-		if move.Magnitude > cap then
-			move = move.Unit * cap
+		local had = target ~= nil
+		target = best
+		if best then
+			applyAim(cam, best, ref, dt)
+		else
+			resX, resY = 0, 0
 		end
-
-		acc = acc + move
-		local ix = acc.X >= 0 and math.floor(acc.X) or math.ceil(acc.X)
-		local iy = acc.Y >= 0 and math.floor(acc.Y) or math.ceil(acc.Y)
-		lastApplied = Vector2.new(ix, iy)
-		if ix ~= 0 or iy ~= 0 then
-			acc = acc - lastApplied
-			plan.applied = plan.applied + lastApplied
-			moveMouse(ix, iy)
+		if had ~= (target ~= nil) then
+			notify()
 		end
 	end
 
-	-- ---------------------------------------------------------
-	-- one loop: trainer sampling + aimbot
-	-- ---------------------------------------------------------
-	local failed = false
-	connect(RunService.RenderStepped, function(dt)
-		local ok, err = pcall(function()
-			local shown = isShown(area)
+	pcall(function()
+		RunService:UnbindFromRenderStep(STEP_NAME)
+	end)
+	-- right after the game's camera script, so our turn is the last word
+	RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function(dt)
+		step(dt, os.clock())
+	end)
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		pollSide() -- a mouse side button as the keybind
+	end)
 
-			if shown and state.pending and #data < TRIALS and not Profile then
-				spawnDot()
-			end
+	local function matches(input, bind)
+		if type(bind) == "table" then
+			return false -- a side button never comes through UserInputService (pollSide handles it)
+		end
+		if bind.EnumType == Enum.KeyCode then
+			return input.KeyCode == bind
+		end
+		return input.UserInputType == bind
+	end
 
-			if shown then
-				local p = mouseInArea()
-				local inside = p.X >= 0 and p.Y >= 0 and p.X <= area.AbsoluteSize.X and p.Y <= area.AbsoluteSize.Y
-				marker.Visible = inside and state.active
-				marker.Position = UDim2.fromOffset(p.X, p.Y)
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input, processed)
+		if not running or not S.Enabled or S.Mode == "Always" or not matches(input, S.Key) then
+			return
+		end
+		if processed and S.Key.EnumType == Enum.KeyCode then
+			return
+		end
+		bindDown()
+	end)
 
-				if state.active then
-					local t = os.clock() - state.spawnT
-					local last = state.samples[#state.samples]
-					if (p - last.p).Magnitude >= 1 or t - last.t >= 0.1 then
-						state.samples[#state.samples + 1] = { t = t, p = p }
-					end
-				end
-			end
-
-			if flashUntil > 0 and os.clock() > flashUntil then
-				flashUntil = 0
-				refreshStats()
-			end
-
-			aimStep(dt)
-		end)
-		if not ok and not failed then
-			failed = true
-			warn("[aim] " .. tostring(err))
+	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
+		if running and S.Mode == "Hold" and matches(input, S.Key) then
+			bindUp()
 		end
 	end)
 
-	updateCounter()
-	refreshStats()
-	if Profile then
-		state.pending = false
-		caption.Text = loadedFromFile and "Profile loaded from file. Restart to retrain." or "Profile loaded. Restart to retrain."
-		caption.TextColor3 = GREEN
+	local api = { Settings = S }
+
+	function api:Set(name, value)
+		if type(name) ~= "string" or CONFIG[name] == nil then
+			return false
+		end
+		if name == "Key" then
+			if type(value) == "string" and SIDE_BY_NAME[value] then
+				value = SIDE_BY_NAME[value] -- "Mouse4" / "Mouse5"
+			end
+			local isSide = type(value) == "table" and SIDE_BY_NAME[value.name] == value
+			if not isSide and (typeof(value) ~= "EnumItem" or (value.EnumType ~= Enum.KeyCode and value.EnumType ~= Enum.UserInputType)) then
+				return false
+			end
+			S.Key = value
+			-- a side button that is held right now (you just pressed it to pick it) does not count as a press
+			sideDown = isSide and (readSide(value) == true) or false
+			setArmed(false)
+			return true
+		end
+		if ENUMS[name] then
+			for _, opt in ipairs(ENUMS[name]) do
+				if opt == value then
+					S[name] = value
+					if name == "Mode" then
+						refreshArmed()
+					end
+					return true
+				end
+			end
+			return false
+		end
+		if BOOLS[name] then
+			if type(value) ~= "boolean" then
+				return false
+			end
+			S[name] = value
+			if name == "Enabled" then
+				refreshArmed()
+			end
+			return true
+		end
+		if RANGES[name] and type(value) == "number" then
+			S[name] = math.clamp(value, RANGES[name][1], RANGES[name][2])
+			return true
+		end
+		return false
 	end
 
-	return {
-		Unload = function()
-			CFG.Enabled = false
-			plan = nil
-			for _, c in ipairs(conns) do
-				pcall(function()
-					c:Disconnect()
-				end)
-			end
-			conns = {}
-			if genv and genv.Y1_AIM == CFG then
-				genv.Y1_AIM = nil
-			end
-		end,
-	}
+	function api:Get(name)
+		return S[name]
+	end
+
+	function api:SetEnabled(on)
+		api:Set("Enabled", on and true or false)
+	end
+
+	function api:IsEnabled()
+		return S.Enabled
+	end
+
+	function api:IsArmed()
+		return armed
+	end
+
+	-- name of the player being aimed at right now, nil = no target
+	function api:GetTarget()
+		return target and target.plr.Name or nil
+	end
+
+	-- the point the FOV circle is centred on (viewport pixels), nil before the first frame
+	function api:GetRefPoint()
+		local cam = workspace.CurrentCamera
+		if cam then
+			return refPoint(cam)
+		end
+		return lastRef
+	end
+
+	-- can the mouse method move the mouse on this executor? (needs mousemoverel)
+	function api:MouseAvailable()
+		return moveRel ~= nil
+	end
+
+	-- can the mouse side buttons be read on this executor? (needs iskeypressed or iskeydown)
+	function api:SideButtonsAvailable()
+		return keyPressed ~= nil and not sideFailed
+	end
+
+	-- true / false = a side button (one of SIDE) is down / up, nil = it cannot be read
+	function api:ReadSide(sb)
+		return readSide(sb)
+	end
+
+	function api:OnState(fn)
+		if type(fn) == "function" then
+			stateCbs[#stateCbs + 1] = fn
+		end
+	end
+
+	function api:Unload()
+		if not running then
+			return
+		end
+		running, armed, S.Enabled, target = false, false, false, nil
+		pcall(function()
+			RunService:UnbindFromRenderStep(STEP_NAME)
+		end)
+		for i = 1, #conns do
+			pcall(function()
+				conns[i]:Disconnect()
+			end)
+		end
+		conns, stateCbs = {}, {}
+		notify()
+	end
+
+	if type(userOpts) == "table" then
+		for k, v in pairs(userOpts) do
+			api:Set(k, v)
+		end
+	end
+	refreshArmed()
+	return api
 end
 
-return Module
+---------------------------------------------------------------------
+-- THE PAGE
+---------------------------------------------------------------------
+local Aim = {}
+
+local KEY_SHORT = {
+	LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", RightShift = "RShift",
+	LeftAlt = "LAlt", RightAlt = "RAlt", Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
+	Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9", Return = "Enter", Backquote = "`",
+}
+
+local function sl(key, name, step, fmt)
+	return { key = key, name = name, step = step, fmt = fmt, min = RANGES[key][1], max = RANGES[key][2] }
+end
+
+-- switch = the setting the square turns on / off, key = shows the key box, dropdown = an enum setting shown as
+-- a drop-down box, inline = sliders right under the row, panel = what the row's pop-out holds
+local SECTIONS = {
+	{ title = "aim", rows = {
+		{ id = "aim", title = "Aim Assist", switch = "Enabled", key = true, panel = "main" },
+		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
+		{ id = "sticky", title = "Sticky Target", switch = "Sticky" },
+		{ id = "smooth", title = "Smoothing",
+			inline = { sl("Smoothness", "Smooth", 1, "%d%%") } },
+		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
+			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
+	} },
+	{ title = "options", rows = {
+		{ id = "method", title = "Aim Method", dropdown = "AimMethod", dropW = 115 },
+		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 115 },
+		{ id = "by", title = "Target By", dropdown = "TargetMode", dropW = 115 },
+		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 115 },
+	} },
+	{ title = "fov", rows = {
+		{ id = "fov", title = "Show FOV", switch = "ShowFov",
+			inline = { sl("FovPx", "Radius", 5, "%d px") } },
+	} },
+	{ title = "checks", rows = {
+		{ id = "visible", title = "Visible Check", switch = "VisibleCheck" },
+		{ id = "team", title = "Team Check", switch = "TeamCheck" },
+		{ id = "ff", title = "Forcefield Check", switch = "ForceFieldCheck" },
+		{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck", note = "[zee hood only]" },
+		{ id = "health", title = "Health Check", switch = "HealthCheck",
+			inline = { sl("MinHealth", "Min Health", 1, "%d") } },
+	} },
+	{ title = "tuning", rows = {
+		{ id = "dist", title = "Distance",
+			inline = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
+	} },
+}
+
+function Aim.build(container, ctx)
+	local T, mk = ctx.Theme, ctx.Make
+	local TweenService = game:GetService("TweenService")
+	local UIS = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
+	local GuiService = game:GetService("GuiService")
+	local CollectionService = game:GetService("CollectionService")
+	local TextService = game:GetService("TextService")
+
+	local ROW_H, PANEL_W = 20, 170
+	local WHITE = Color3.fromRGB(255, 255, 255)
+	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local RESIZE = TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local OPEN = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local CLOSE = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+
+	local running, conns = true, {}
+	local listening = nil    -- the key box that waits for a key
+	local dragSlider = nil   -- set while a slider is being dragged
+	local panel, drop = nil, nil   -- the open pop-out and the open drop-down list: { outer, inner, anchor, w, id }
+	local showInList = {}    -- [row id] = bool, visual only for now
+
+	-- a second copy from an older run is stopped first
+	local okEnv, env = pcall(getgenv)
+	if not okEnv or type(env) ~= "table" then
+		env = nil
+	end
+	if env and env.Y1_AIM then
+		pcall(function()
+			env.Y1_AIM:Unload()
+		end)
+	end
+	local api = createAim(CONFIG)
+	if env then
+		env.Y1_AIM = api
+	end
+
+	if not api:SideButtonsAvailable() then
+		warn("[aim] the mouse side buttons (Mouse4 / Mouse5) can not be read on this executor: it has no iskeypressed / iskeydown, "
+			.. "and Roblox itself cannot see those buttons. Workaround: remap the side button to a keyboard key in your mouse software and bind that key.")
+	end
+	if not api:MouseAvailable() then
+		warn("[aim] this executor has no mousemoverel, so the Mouse aim method falls back to Camera.")
+	end
+
+	local function tw(obj, info, props)
+		TweenService:Create(obj, info, props):Play()
+	end
+
+	local function text(parent, str, pos, size, font, ts, color, align)
+		return mk("TextLabel", {
+			BackgroundTransparency = 1, BorderSizePixel = 0, Position = pos, Size = size, Font = font, Text = str,
+			TextSize = ts, TextColor3 = color, TextXAlignment = align or Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, parent)
+	end
+
+	local function stroke(parent, color)
+		return mk("UIStroke", { Color = color or T.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, parent)
+	end
+
+	-- the same point as AbsolutePosition uses (the Hub's ScreenGui does not ignore the top bar)
+	local function pressPoint(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			return Vector2.new(input.Position.X, input.Position.Y)
+		end
+		return UIS:GetMouseLocation() - GuiService:GetGuiInset()
+	end
+
+	local function inRect(obj, p)
+		local a, s = obj.AbsolutePosition, obj.AbsoluteSize
+		return p.X >= a.X and p.X <= a.X + s.X and p.Y >= a.Y and p.Y <= a.Y + s.Y
+	end
+
+	local list = mk("ScrollingFrame", {
+		Name = "AimList", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+		ScrollBarThickness = 3, ScrollBarImageColor3 = T.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+		ElasticBehavior = Enum.ElasticBehavior.Never,
+	}, container)
+	CollectionService:AddTag(list, ctx.NoDragTag)
+	mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, list)
+	mk("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 2) }, list)
+
+	local screenGui = container:FindFirstAncestorOfClass("ScreenGui") or container
+
+	-- false when the object or a parent up to the gui is hidden (page switched away)
+	local function isShown(o)
+		while o and o ~= screenGui do
+			if o:IsA("GuiObject") and not o.Visible then
+				return false
+			end
+			o = o.Parent
+		end
+		return o ~= nil
+	end
+
+	---------------------------------------------------------------------
+	-- FOV circle: a round outline around the crosshair, as big as the FovPx radius
+	---------------------------------------------------------------------
+	local fov = mk("Frame", {
+		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(0, 0), Visible = false, ZIndex = 60, Active = false,
+	}, screenGui)
+	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, fov)
+	local fovLine = stroke(fov, T.OUTLINE)
+	CollectionService:AddTag(fov, ctx.NoDragTag)
+
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if not running then
+			return
+		end
+		if not (api:Get("ShowFov") and api:Get("Enabled") and isShown(container)) then
+			fov.Visible = false
+			return
+		end
+		local ref = api:GetRefPoint()
+		if not ref then
+			fov.Visible = false
+			return
+		end
+		local inset = GuiService:GetGuiInset()
+		local r = api:Get("FovPx")
+		fov.Size = UDim2.fromOffset(r * 2, r * 2)
+		fov.Position = UDim2.fromOffset(ref.X - inset.X, ref.Y - inset.Y)
+		fovLine.Color = api:GetTarget() and T.TEXT_ACTIVE or (api:IsArmed() and T.TEXT_HOVER or T.OUTLINE)
+		fov.Visible = true
+	end)
+
+	---------------------------------------------------------------------
+	-- FLOATS: the pop-out of a row and the pop-out of a drop-down are the same kind of thing: a box that fades
+	-- in just under its anchor (right edges level), follows it every frame, and smoothly resizes to fit its
+	-- content. A drop-down opens its OWN float, so the row's pop-out never changes size.
+	---------------------------------------------------------------------
+	local function newFloat(anchor, w, z, pad, gap)
+		-- a transparent full-screen button right under the float: while the float is open nothing behind it
+		-- can be hovered, clicked, dragged or highlighted. It is removed the moment the float closes.
+		local blocker = mk("TextButton", {
+			Name = "Blocker", Text = "", AutoButtonColor = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), ZIndex = z - 5, Active = true,
+		}, screenGui)
+		CollectionService:AddTag(blocker, ctx.NoDragTag)
+		local outer = mk("CanvasGroup", {
+			Name = "Float", BackgroundColor3 = T.PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
+			Size = UDim2.fromOffset(w, 0), GroupTransparency = 1, ZIndex = z, Active = true,
+		}, screenGui)
+		CollectionService:AddTag(outer, ctx.NoDragTag)
+		stroke(outer)
+		local inner = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, outer)
+		mk("UIPadding", {
+			PaddingLeft = UDim.new(0, pad), PaddingRight = UDim.new(0, pad), PaddingTop = UDim.new(0, pad), PaddingBottom = UDim.new(0, pad),
+		}, inner)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap) }, inner)
+		return { outer = outer, inner = inner, anchor = anchor, w = w, blocker = blocker }
+	end
+
+	local function placeFloat(f)
+		local a, sz, vp = f.anchor.AbsolutePosition, f.anchor.AbsoluteSize, screenGui.AbsoluteSize
+		local x = math.clamp(a.X + sz.X - f.w, 4, math.max(4, vp.X - f.w - 4))
+		f.outer.Position = UDim2.fromOffset(math.floor(x), math.floor(a.Y + sz.Y + 4))
+	end
+
+	local function showFloat(f)
+		placeFloat(f)
+		tw(f.outer, OPEN, { GroupTransparency = 0 })
+	end
+
+	local function killFloat(f)
+		pcall(function()
+			f.blocker:Destroy()
+		end)
+		tw(f.outer, CLOSE, { Size = UDim2.fromOffset(f.w, 0), GroupTransparency = 1 })
+		task.delay(CLOSE.Time + 0.03, function()
+			pcall(function()
+				f.outer:Destroy()
+			end)
+		end)
+	end
+
+	local function closeDrop()
+		if drop then
+			local f = drop
+			drop = nil
+			if f.onClose then
+				f.onClose()
+			end
+			killFloat(f)
+		end
+	end
+
+	local function closePanel()
+		closeDrop()
+		if panel then
+			local f = panel
+			panel = nil
+			killFloat(f)
+		end
+	end
+
+	-- keeps one open float glued to its anchor and sized to its content; false when it has to close
+	local function stepFloat(f)
+		if not isShown(f.anchor) then
+			return false
+		end
+		placeFloat(f)
+		local want = f.inner.AbsoluteSize.Y
+		if math.abs(f.outer.Size.Y.Offset - want) > 0.5 then
+			tw(f.outer, RESIZE, { Size = UDim2.fromOffset(f.w, want) })
+		end
+		return true
+	end
+
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if drop and not stepFloat(drop) then
+			closeDrop()
+		end
+		if panel and not stepFloat(panel) then
+			closePanel()
+		end
+	end)
+
+	-- a click outside the drop-down closes only it; a click outside everything closes both. Escape: drop-down first.
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
+		if not running or not (panel or drop) then
+			return
+		end
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.Touch then
+			local p = pressPoint(input)
+			local inDrop = drop ~= nil and inRect(drop.outer, p)
+			local inPanel = panel ~= nil and inRect(panel.outer, p)
+			if drop and not inDrop then
+				closeDrop()
+			end
+			if panel and not inPanel and not inDrop then
+				closePanel()
+			end
+		elseif t == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Escape and not listening then
+			if drop then
+				closeDrop()
+			else
+				closePanel()
+			end
+		end
+	end)
+
+	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
+		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			dragSlider(input.Position.X)
+		end
+	end)
+	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragSlider = nil
+		end
+	end)
+
+	---------------------------------------------------------------------
+	-- small controls
+	---------------------------------------------------------------------
+	-- the little gradient square: lit = on. onChange(on) is called when it is clicked.
+	local function makeSquare(parent, props, startOn, onChange)
+		props.AutoButtonColor, props.Text, props.Size = false, "", UDim2.fromOffset(12, 12)
+		props.BackgroundColor3, props.BorderSizePixel = T.FACE_BOTTOM, 0
+		local box = mk("TextButton", props, parent)
+		local line = stroke(box)
+		local fill = mk("Frame", {
+			Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
+			ZIndex = (props.ZIndex or 1) + 1,
+		}, box)
+		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
+		local on = startOn
+		local function paint(instant)
+			local f, l = on and 0 or 1, on and T.OUTLINE or T.INNER_LINE
+			if instant then
+				fill.BackgroundTransparency, line.Color = f, l
+			else
+				tw(fill, FAST, { BackgroundTransparency = f })
+				tw(line, FAST, { Color = l })
+			end
+		end
+		paint(true)
+		box.MouseEnter:Connect(function()
+			if not on then
+				tw(line, FAST, { Color = T.OUTLINE })
+			end
+		end)
+		box.MouseLeave:Connect(function()
+			paint(false)
+		end)
+		box.Activated:Connect(function()
+			on = not on
+			paint(false)
+			onChange(on)
+		end)
+		return box
+	end
+
+	-- a small filled triangle (the drop-down caret), built from 1px rows. Returns paint(up, color).
+	local function makeCaret(parent)
+		local holder = mk("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.fromOffset(8, 6),
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, parent)
+		local bits = {}
+		for i = 0, 2 do
+			bits[#bits + 1] = mk("Frame", {
+				Position = UDim2.fromOffset(i, i), Size = UDim2.fromOffset(7 - i * 2, 1), BackgroundColor3 = T.TEXT_IDLE, BorderSizePixel = 0,
+			}, holder)
+		end
+		return function(up, color)
+			holder.Rotation = up and 180 or 0
+			for i = 1, #bits do
+				bits[i].BackgroundColor3 = color
+			end
+		end
+	end
+
+	-- the slider bar: a dark track with a visible outline and a light gradient fill. Returns track, fill.
+	local function makeSliderTrack(parent, props)
+		props.BackgroundColor3, props.BorderSizePixel = T.FACE_BOTTOM, 0
+		local track = mk("Frame", props, parent)
+		stroke(track, T.OUTLINE)
+		local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
+		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.TEXT_ACTIVE, T.TEXT_IDLE) }, fill)
+		return track, fill
+	end
+
+	-- width of a slider name in pixels (so a short name like "Min" leaves more room for the bar)
+	local function nameWidth(str)
+		local ok, size = pcall(function()
+			return TextService:GetTextSize(str, 12, Enum.Font.Gotham, Vector2.new(1000, 100))
+		end)
+		return math.ceil(ok and size.X or (#str * 7))
+	end
+
+	-- an inline slider row (no pop-out):  name |bar| - value +   Drag the bar, or click - / + (hold to repeat).
+	-- When the row is too narrow for the bar next to the name, the bar drops to its own line under it.
+	-- labelW = width reserved for the name; the bar starts right after it
+	local function addInlineSlider(parent, order, spec, labelW)
+		labelW = labelW or 56
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
+		text(row, spec.name, UDim2.fromOffset(0, 0), UDim2.fromOffset(labelW + 4, ROW_H), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		local valLbl = text(row, "", UDim2.new(1, -56, 0, 0), UDim2.fromOffset(44, ROW_H), Enum.Font.Gotham, 12, T.TEXT_HOVER,
+			Enum.TextXAlignment.Center)
+		valLbl.Visible = false
+		-- the number is a text box: click it, type an amount, press Enter. It is clamped between min and max
+		local valBox = mk("TextBox", {
+			Text = "", ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Position = valLbl.Position, Size = valLbl.Size, Font = Enum.Font.Gotham, TextSize = 12,
+			TextColor3 = T.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Center,
+		}, row)
+		local track, fill = makeSliderTrack(row, {})
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -5), Size = UDim2.new(1, 0, 0, 18) }, track)
+
+		local function refresh()
+			local v = api:Get(spec.key)
+			fill.Size = UDim2.new((v - spec.min) / (spec.max - spec.min), 0, 1, 0)
+			valLbl.Text = string.format(spec.fmt, v)
+			if not valBox:IsFocused() then
+				valBox.Text = valLbl.Text
+			end
+		end
+		local function setValue(v)
+			v = spec.min + math.floor((v - spec.min) / spec.step + 0.5) * spec.step
+			api:Set(spec.key, math.clamp(v, spec.min, spec.max))
+			refresh()
+		end
+		valBox.Focused:Connect(function()
+			valBox.Text = string.format("%g", api:Get(spec.key))
+			valBox.TextColor3 = T.TEXT_ACTIVE
+		end)
+		valBox.FocusLost:Connect(function()
+			local n = tonumber(string.match(valBox.Text, "-?%d+%.?%d*"))
+			valBox.TextColor3 = T.TEXT_HOVER
+			if n then
+				setValue(math.clamp(n, spec.min, spec.max)) -- never outside min..max
+			else
+				refresh()
+			end
+			valBox.Text = string.format(spec.fmt, api:Get(spec.key))
+		end)
+		local function setFromX(px)
+			local w = track.AbsoluteSize.X
+			if w > 0 then
+				setValue(spec.min + math.clamp((px - track.AbsolutePosition.X) / w, 0, 1) * (spec.max - spec.min))
+			end
+		end
+		hit.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragSlider = setFromX
+				setFromX(input.Position.X)
+			end
+		end)
+
+		local function stepButton(str, x, dir)
+			local b = mk("TextButton", {
+				Text = str, AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.new(1, x, 0, 0),
+				Size = UDim2.fromOffset(12, ROW_H), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = T.TEXT_IDLE,
+			}, row)
+			local token = 0
+			b.MouseEnter:Connect(function()
+				b.TextColor3 = T.TEXT_HOVER
+			end)
+			b.MouseLeave:Connect(function()
+				token = token + 1
+				b.TextColor3 = T.TEXT_IDLE
+			end)
+			b.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+					local mine = token
+					setValue(api:Get(spec.key) + dir * spec.step)
+					task.spawn(function()
+						task.wait(0.35)
+						while running and token == mine do
+							setValue(api:Get(spec.key) + dir * spec.step)
+							task.wait(0.05)
+						end
+					end)
+				end
+			end)
+			b.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+				end
+			end)
+		end
+		stepButton("-", -68, -1)
+		stepButton("+", -12, 1)
+
+		local function layout()
+			if row.AbsoluteSize.X < 200 then
+				row.Size = UDim2.new(1, 0, 0, 34)
+				track.Position = UDim2.new(0, 0, 0, 23)
+				track.Size = UDim2.new(1, 0, 0, 8)
+			else
+				row.Size = UDim2.new(1, 0, 0, ROW_H)
+				track.Position = UDim2.new(0, labelW + 8, 0, 6)
+				track.Size = UDim2.new(1, -(labelW + 8 + 76), 0, 8)
+			end
+		end
+		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+		layout()
+		refresh()
+	end
+
+	-- "show in list": a tiny gradient square that does nothing yet (for later)
+	local function addShowInList(parent, order, rowId)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
+		text(row, "show in list", UDim2.fromOffset(0, 0), UDim2.new(1, -30, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		makeSquare(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0) }, showInList[rowId] or false,
+			function(on)
+				showInList[rowId] = on
+			end)
+	end
+
+	-- a box showing the current value of an enum setting, with a caret. Clicking it opens the choices in their OWN
+	-- pop-out right under the box (same width, fade + grow animation). Used by the mode row and the option rows.
+	local function makeDropdownBox(row, key, width)
+		local box = mk("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(width or 100, 20),
+			BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 3,
+		}, row)
+		stroke(box, Color3.fromRGB(33, 33, 39)) -- faint outline
+		local valLbl = text(box, string.lower(tostring(api:Get(key))), UDim2.fromOffset(8, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, T.TEXT_HOVER)
+		valLbl.ZIndex = 4
+		local setCaret = makeCaret(box)
+		setCaret(false, T.TEXT_IDLE)
+		local click = mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, box)
+
+		click.Activated:Connect(function()
+			if drop and drop.anchor == box then
+				closeDrop()
+				return
+			end
+			closeDrop()
+			local f = newFloat(box, box.AbsoluteSize.X, 90, 3, 0)
+			f.onClose = function()
+				setCaret(false, T.TEXT_IDLE)
+			end
+			drop = f
+			setCaret(true, T.TEXT_HOVER)
+			for i, opt in ipairs(ENUMS[key]) do
+				local chosen = api:Get(key) == opt
+				local b = mk("TextButton", {
+					LayoutOrder = i, Text = string.lower(opt), AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 20),
+					BackgroundColor3 = WHITE, BackgroundTransparency = chosen and 0.85 or 1, BorderSizePixel = 0,
+					Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = chosen and T.TEXT_ACTIVE or T.TEXT_IDLE,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				}, f.inner)
+				mk("UIPadding", { PaddingLeft = UDim.new(0, 5) }, b)
+				b.MouseEnter:Connect(function()
+					tw(b, FAST, { BackgroundTransparency = 0.85 })
+					if not chosen then
+						b.TextColor3 = T.TEXT_HOVER
+					end
+				end)
+				b.MouseLeave:Connect(function()
+					tw(b, FAST, { BackgroundTransparency = chosen and 0.85 or 1 })
+					if not chosen then
+						b.TextColor3 = T.TEXT_IDLE
+					end
+				end)
+				b.Activated:Connect(function()
+					api:Set(key, opt)
+					valLbl.Text = string.lower(opt)
+					closeDrop()
+				end)
+			end
+			showFloat(f)
+		end)
+		return box
+	end
+
+	local function addModeDropdown(parent, order)
+		local row = mk("Frame", { LayoutOrder = order, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
+		text(row, "mode", UDim2.fromOffset(0, 0), UDim2.new(0.5, 0, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		makeDropdownBox(row, "Mode", 100)
+	end
+
+	-- builds the content of one row's pop-out
+	local function fillPanel(inner, row)
+		if row.panel == "main" then
+			addShowInList(inner, 1, row.id)
+			addModeDropdown(inner, 2)
+		end
+	end
+
+	local function toggleRowPanel(anchor, row)
+		if panel and panel.id == row.id then
+			closePanel()
+			return
+		end
+		closePanel()
+		local f = newFloat(anchor, PANEL_W, 80, 8, 8)
+		f.id = row.id
+		panel = f
+		fillPanel(f.inner, row)
+		showFloat(f)
+	end
+
+	---------------------------------------------------------------------
+	-- key box: "[None]" until set, narrows to "[...]" while you pick a key, then smoothly widens to fit whatever
+	-- it ends up showing. Click it, then press a key (Escape / Backspace clears it). Mouse 2, Mouse 3 and the
+	-- side buttons Mouse4 / Mouse5 work too (the side buttons need iskeypressed on the executor, see the top).
+	---------------------------------------------------------------------
+	local function keyText()
+		local k = api:Get("Key")
+		if k == nil or k == Enum.KeyCode.Unknown then
+			return "[None]"
+		end
+		if type(k) == "table" then
+			return "[" .. k.name .. "]" -- a mouse side button: [Mouse4] / [Mouse5]
+		end
+		if k.EnumType == Enum.KeyCode then
+			return "[" .. (KEY_SHORT[k.Name] or k.Name) .. "]"
+		end
+		return "[" .. string.gsub(k.Name, "Button", "") .. "]"
+	end
+
+	local function keyColor()
+		return api:Get("Key") == Enum.KeyCode.Unknown and T.TEXT_IDLE or T.TEXT_HOVER
+	end
+
+	local function keyWidth(str)
+		local ok, size = pcall(function()
+			return TextService:GetTextSize(str, 12, Enum.Font.Gotham, Vector2.new(1000, 100))
+		end)
+		return math.max(30, math.ceil((ok and size.X or (#str * 7)) + 10))
+	end
+
+	local function fitKey(btn, str)
+		btn.Text = str
+		tw(btn, FAST, { Size = UDim2.fromOffset(keyWidth(str), ROW_H) })
+	end
+
+	-- the picked key (or side button) is set and the key box shows it
+	local function finishListen(value)
+		local btn = listening
+		if not btn then
+			return
+		end
+		listening = nil
+		api:Set("Key", value)
+		btn.TextColor3 = keyColor()
+		fitKey(btn, keyText())
+	end
+
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
+		if not running or not listening then
+			return
+		end
+		local t, value = input.UserInputType, nil
+		if t == Enum.UserInputType.Keyboard then
+			if input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.Backspace then
+				value = Enum.KeyCode.Unknown
+			elseif input.KeyCode ~= Enum.KeyCode.Unknown then
+				value = input.KeyCode
+			else
+				return
+			end
+		elseif t == Enum.UserInputType.MouseButton2 or t == Enum.UserInputType.MouseButton3 then
+			value = t
+		else
+			return
+		end
+		finishListen(value)
+	end)
+
+	-- While the key box waits for a key, the side buttons are watched every frame (they never arrive as input
+	-- events). Whatever is already held when the box starts waiting does not count: only a new press does.
+	local sideHeld, watching = {}, nil
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if not running then
+			return
+		end
+		if not listening then
+			watching = nil
+			return
+		end
+		if not api:SideButtonsAvailable() then
+			return
+		end
+		if watching ~= listening then
+			watching = listening
+			for i = 1, #SIDE do
+				sideHeld[i] = api:ReadSide(SIDE[i]) == true
+			end
+			return
+		end
+		for i = 1, #SIDE do
+			local down = api:ReadSide(SIDE[i]) == true
+			if down and not sideHeld[i] then
+				finishListen(SIDE[i])
+				return
+			end
+			sideHeld[i] = down
+		end
+	end)
+
+	---------------------------------------------------------------------
+	-- rows
+	---------------------------------------------------------------------
+	local function buildRow(parent, order, row)
+		local r = mk("Frame", { Name = row.id, LayoutOrder = order, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
+		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1) }, r)
+		local labelX = row.switch and 20 or 0
+		local nameLbl = text(r, row.title, UDim2.fromOffset(labelX, 0), UDim2.new(1, -labelX - 70, 1, 0), Enum.Font.Gotham, 12, T.TEXT_IDLE)
+		nameLbl.ZIndex = 2
+
+		if row.dropdown then
+			local dw = row.dropW or 160
+			nameLbl.Size = UDim2.new(1, -(dw + 10), 1, 0)
+			makeDropdownBox(r, row.dropdown, dw)
+		end
+
+		if row.note then
+			-- small light note right next to the name
+			local nl = text(r, row.note, UDim2.fromOffset(labelX + nameWidth(row.title) + 6, 0), UDim2.fromOffset(110, ROW_H),
+				Enum.Font.Gotham, 10, Color3.fromRGB(85, 85, 94))
+			nl.ZIndex = 2
+		end
+
+		local anchor = r   -- the key box replaces this below
+		local on = row.switch and api:Get(row.switch) and true or false
+		local function openThis()
+			if row.panel then
+				toggleRowPanel(anchor, row)
+			end
+		end
+		hit.MouseButton2Click:Connect(openThis)
+		if not row.switch and row.panel then
+			hit.MouseButton1Click:Connect(openThis)
+		end
+
+		if row.switch then
+			if on then
+				nameLbl.TextColor3 = T.TEXT_ACTIVE
+			end
+			local box = makeSquare(r, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), ZIndex = 2 }, on,
+				function(v)
+					on = v
+					api:Set(row.switch, v)
+					tw(nameLbl, FAST, { TextColor3 = v and T.TEXT_ACTIVE or T.TEXT_IDLE })
+				end)
+			box.MouseButton2Click:Connect(openThis)
+		end
+
+		if row.key then
+			local k = mk("TextButton", {
+				AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+				Size = UDim2.fromOffset(keyWidth(keyText()), ROW_H), BackgroundTransparency = 1, Font = Enum.Font.Gotham,
+				TextSize = 12, Text = keyText(), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 2, TextColor3 = keyColor(),
+			}, r)
+			k.MouseEnter:Connect(function()
+				if listening ~= k then
+					k.TextColor3 = T.TEXT_ACTIVE
+				end
+			end)
+			k.MouseLeave:Connect(function()
+				if listening ~= k then
+					k.TextColor3 = keyColor()
+				end
+			end)
+			k.Activated:Connect(function()
+				local wasMe = listening == k
+				if listening then
+					fitKey(listening, keyText())
+					listening = nil
+				end
+				if wasMe then
+					return
+				end
+				listening = k
+				k.TextColor3 = T.TEXT_ACTIVE
+				fitKey(k, "[...]")
+			end)
+			k.MouseButton2Click:Connect(openThis)
+			anchor = k
+		end
+
+		hit.MouseEnter:Connect(function()
+			if not on then
+				tw(nameLbl, FAST, { TextColor3 = T.TEXT_HOVER })
+			end
+		end)
+		hit.MouseLeave:Connect(function()
+			tw(nameLbl, FAST, { TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE })
+		end)
+	end
+
+	for si, sec in ipairs(SECTIONS) do
+		-- ONE divider between two sections (none above the first); combat.lua already draws the background behind the page
+		if si > 1 then
+			mk("Frame", {
+				Name = "Divider" .. si, LayoutOrder = si * 2 - 1, Size = UDim2.new(1, 0, 0, 1),
+				BackgroundColor3 = T.INNER_LINE, BorderSizePixel = 0,
+			}, list)
+		end
+		local box = mk("Frame", {
+			Name = sec.title, LayoutOrder = si * 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, list)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2) }, box)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, box)
+		local head = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1 }, box)
+		text(head, sec.title, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 14), Enum.Font.GothamBold, 12, T.TEXT_ACTIVE)
+		local n = 1
+		for _, row in ipairs(sec.rows) do
+			n = n + 1
+			buildRow(box, n, row)
+			-- the sliders of one row share the width of their longest name, so their bars line up
+			local labelW = 0
+			for _, spec in ipairs(row.inline or {}) do
+				labelW = math.max(labelW, nameWidth(spec.name))
+			end
+			for _, spec in ipairs(row.inline or {}) do
+				n = n + 1
+				addInlineSlider(box, n, spec, labelW)
+			end
+		end
+	end
+
+	local function unload()
+		if not running then
+			return
+		end
+		running = false
+		closePanel()
+		pcall(function()
+			api:Unload()
+		end)
+		for i = 1, #conns do
+			pcall(function()
+				conns[i]:Disconnect()
+			end)
+		end
+		conns = {}
+		if env and env.Y1_AIM == api then
+			env.Y1_AIM = nil
+		end
+		if fov.Parent then
+			fov:Destroy()
+		end
+		if list.Parent then
+			list:Destroy()
+		end
+	end
+
+	return { Api = api, Unload = unload }
+end
+
+return Aim
