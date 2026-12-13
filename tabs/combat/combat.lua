@@ -2,18 +2,21 @@
 -- Roblox Lua. Built into the "Combat" tab of the main panel by hub_panels.lua.
 --
 -- Two backgrounds on top of the dots, both dark with a soft gradient (slightly lighter at the top,
--- darker toward the bottom). Nothing is inside them yet. The top of the left box and the top of the right
--- side's tabs are at the same height, and both end at the bottom of the page, so the right side (tabs +
--- background together) is exactly as tall as the left box:
---   * LEFT:  "Aim"
+-- darker toward the bottom). The top of the left box and the top of the right side's tabs are at the same
+-- height, and both end at the bottom of the page, so the right side (tabs + background together) is exactly
+-- as tall as the left box:
+--   * LEFT:  "Aim". Its page is built from tabs/combat/aim.lua (downloaded from the same repo).
 --   * RIGHT: two tabs, "Silent" and "Trigger", joined to the background under them. Their pages are built from
 --     tabs/combat/silent.lua and tabs/combat/trigger.lua (downloaded from the same repo).
 --
 -- hub_panels.lua calls  build(page, ctx)  once. ctx = { Make, Theme, Load, Width, Height }
 --   ctx.Make(class, props, parent)   creates an instance
 --   ctx.Load(path)                   downloads + runs another file of the repo, returns its module (or nil, error)
--- build() returns a table with the empty containers, to be filled later, and an Unload function:
+-- build() returns a table with the containers and an Unload function:
 --   { Aim = <Frame>, Silent = <Frame>, Trigger = <Frame>, Unload = function }
+--
+-- aim.lua, silent.lua and trigger.lua each return a module with  build(page, ctx)  (optionally returning a
+-- table with an Unload function, which is called when this tab is unloaded).
 
 local Module = {}
 
@@ -77,6 +80,7 @@ function Module.build(page, ctx)
 		Name = "AimBody", BackgroundTransparency = 1, BorderSizePixel = 0,
 		Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -16),
 	}, aimBox)
+	local aimW, aimH = colW - 16, boxH - 16
 
 	-- ---------------------------------------------------------
 	-- RIGHT: tabs "Silent" and "Trigger" on top of the background. The tabs' height is part of the right side:
@@ -165,9 +169,15 @@ function Module.build(page, ctx)
 	paintTabs(false)
 
 	-- ---------------------------------------------------------
-	-- load silent.lua and trigger.lua from the repo and build them into their tab pages
+	-- load aim.lua (left box) and silent.lua / trigger.lua (right tabs) from the repo and build them into their pages
 	-- ---------------------------------------------------------
-	for i, info in ipairs(TABS) do
+	local LOADS = {
+		{ file = "tabs/combat/aim.lua", body = aimBody, w = aimW, h = aimH },
+		{ file = TABS[1].file, body = bodies[1], w = pageW, h = pageH },
+		{ file = TABS[2].file, body = bodies[2], w = pageW, h = pageH },
+	}
+
+	for _, info in ipairs(LOADS) do
 		task.spawn(function()
 			local mod, err = ctx.Load(info.file)
 			if not mod then
@@ -178,8 +188,8 @@ function Module.build(page, ctx)
 				warn("[combat] " .. info.file .. " has no build function")
 				return
 			end
-			local sub = { Make = mk, Theme = T, Load = ctx.Load, Width = pageW, Height = pageH, NoDragTag = NO_DRAG, Parent = ctx }
-			local ok, res = pcall(mod.build, bodies[i], sub)
+			local sub = { Make = mk, Theme = T, Load = ctx.Load, Width = info.w, Height = info.h, NoDragTag = NO_DRAG, Parent = ctx }
+			local ok, res = pcall(mod.build, info.body, sub)
 			if not ok then
 				warn("[combat] " .. info.file .. " error: " .. tostring(res))
 			elseif type(res) == "table" then
