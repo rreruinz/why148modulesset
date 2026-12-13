@@ -1546,7 +1546,18 @@ function Aim.build(container, ctx)
 			addModeDropdown(inner, 2)
 		elseif row.panel == "fovcolor" then
 			-- two tabs: the ring ("outline") and the inside of the circle ("fill"), each with its own picker
-			local tabs = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, inner)
+			-- a small segmented control: a dark box with a lit pill that slides under the chosen tab
+			local tabs = mk("Frame", {
+				LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0,
+			}, inner)
+			stroke(tabs, Color3.fromRGB(33, 33, 39))
+			local pill = mk("Frame", {
+				Name = "Selected", BackgroundColor3 = WHITE, BorderSizePixel = 0,
+				Position = UDim2.new(0, 2, 0, 2), Size = UDim2.new(0.5, -3, 1, -4), ZIndex = 2,
+			}, tabs)
+			mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.FACE_TOP, T.FACE_BOTTOM) }, pill)
+			stroke(pill, T.INNER_LINE)
+			local SLIDE = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			local body = mk("Frame", {
 				LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
 			}, inner)
@@ -1557,10 +1568,9 @@ function Aim.build(container, ctx)
 				end
 				current = which
 				for name, b in pairs(buttons) do
-					local on = name == which
-					tw(b, FAST, { BackgroundTransparency = on and 0.85 or 1 })
-					b.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
+					tw(b, FAST, { TextColor3 = name == which and T.TEXT_ACTIVE or T.TEXT_IDLE })
 				end
+				tw(pill, SLIDE, { Position = which == "outline" and UDim2.new(0, 2, 0, 2) or UDim2.new(0.5, 1, 0, 2) })
 				body:ClearAllChildren()
 				if which == "outline" then
 					addColorPicker(body, 1, "FovColor", "FovTransparency")
@@ -1570,20 +1580,19 @@ function Aim.build(container, ctx)
 			end
 			for i, name in ipairs({ "outline", "fill" }) do
 				local b = mk("TextButton", {
-					Text = name, AutoButtonColor = false, Size = UDim2.new(0.5, i == 1 and -2 or 0, 1, 0),
-					Position = UDim2.new(i == 1 and 0 or 0.5, i == 1 and 0 or 2, 0, 0),
-					BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
+					Text = name, AutoButtonColor = false, Size = UDim2.fromScale(0.5, 1), Position = UDim2.fromScale(i == 1 and 0 or 0.5, 0),
+					BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
 					Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE,
 				}, tabs)
 				buttons[name] = b
 				b.MouseEnter:Connect(function()
 					if current ~= name then
-						b.TextColor3 = T.TEXT_HOVER
+						tw(b, FAST, { TextColor3 = T.TEXT_HOVER })
 					end
 				end)
 				b.MouseLeave:Connect(function()
 					if current ~= name then
-						b.TextColor3 = T.TEXT_IDLE
+						tw(b, FAST, { TextColor3 = T.TEXT_IDLE })
 					end
 				end)
 				b.Activated:Connect(function()
