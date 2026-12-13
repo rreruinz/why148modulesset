@@ -6,7 +6,8 @@
 --   [ ] Require Tool                   the key box on the right: click it, press a key (Esc / Backspace clears)
 --
 -- AIM METHOD
---   Camera : turns the camera toward the target (CFrame lerp, runs right after the game's camera script).
+--   Camera : turns the camera toward the target (yaw and pitch each move with their own smoothness, runs right
+--            after the game's camera script).
 --   Mouse  : mouse lock. Moves the real mouse toward the target with the executor's mousemoverel(dx, dy).
 --            Needs mousemoverel; without it the Mouse method falls back to Camera (a warning is printed once).
 --
@@ -17,19 +18,26 @@
 --   Mode: Hold (aims while the key is held), Toggle, or Always.
 --
 -- TARGETING
---   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at.
---   * Target: always the player closest to the crosshair inside the FOV circle (it only switches when another is clearly closer).
+--   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at. "Show FOV" only
+--     draws the circle (off by default); the limit itself always applies.
+--   * Target By picks WHO is aimed at among the players inside the circle:
+--       Closest to Cursor (default) = the one nearest the crosshair on screen
+--       Distance                    = the one nearest to you in the world
+--       Health                      = the one with the lowest health
+--     It only switches to another player when that one is clearly better than the current target.
 --   * Aim Part: Head, Torso or Closest (whichever of the two is nearer the crosshair on screen).
 --   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
---   * Smoothness X / Y: how soft the aim moves sideways / up-down (0 = snap, higher = slower and softer).
---   * Auto Lead / Lead predicts where a moving target will be; Prediction X / Y scale that lead sideways / up-down
---     (100 = full lead, 0 = none on that axis, 200 = double).
---   * Checks: Visible (wall check), Team, Forcefield, Knocked (zee hood only), Health (minimum %), Distance min/max.
+--   * Smoothness X / Y: how soft the aim moves sideways / up-down. A number from 1 to 20 (higher = slower and
+--     softer). Each has its own on / off square; off = no smoothing on that axis (it snaps).
+--   * Prediction X / Y: leads a moving target. A number from 1 to 20 (10 = a normal lead, 20 = double, 1 = a tenth)
+--     sideways / up-down. Each has its own on / off square; off = no lead on that axis.
+--   * Checks: Visible (wall check, off by default), Team, Forcefield, Knocked (zee hood only), Health (minimum %),
+--     Distance min/max.
 --
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
 --   * Aim Assist's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
 --   * "mode" and the option rows are drop-downs. Their choices open in their OWN small pop-out under the box.
---   * Smoothing / Lead / FOV / Distance sliders sit right under their row as  name |bar| - 10 +
+--   * Smoothing / Prediction / FOV / Distance sliders sit right under their row as  name |bar| - 10 +
 --     (click - / + or hold to repeat, drag the bar, or click the number and type one).
 -- While a pop-out (or a drop-down) is open, everything behind it is locked until you close it.
 -- Click outside to close: a click outside the drop-down closes only the drop-down, a click outside everything
@@ -40,27 +48,32 @@
 
 local CONFIG = {
 	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
-	CrosshairMode = "Auto", RequireTool = false, Sticky = false,
-	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = true, SmoothX = 30, SmoothY = 30, PredX = 100, PredY = 100,
-	VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
-	KnockedCheck = false, AutoLead = false, LeadMs = 40, MaxLeadStuds = 10,
+	TargetBy = "Closest to Cursor", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
+	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = false,
+	SmoothXOn = true, SmoothX = 7, SmoothYOn = true, SmoothY = 7,
+	PredXOn = true, PredX = 10, PredYOn = true, PredY = 10,
+	VisibleCheck = false, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
+	KnockedCheck = false, LeadMs = 40, MaxLeadStuds = 10,
 }
 
 local RANGES = {
 	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 },
-	SmoothX = { 0, 99 }, SmoothY = { 0, 99 }, PredX = { 0, 200 }, PredY = { 0, 200 }, LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
+	SmoothX = { 1, 20 }, SmoothY = { 1, 20 }, PredX = { 1, 20 }, PredY = { 1, 20 },
+	LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
 }
 
 local ENUMS = {
 	Mode = { "Hold", "Toggle", "Always" },
 	AimMethod = { "Camera", "Mouse" },
 	AimPart = { "Head", "Torso", "Closest" },
+	TargetBy = { "Closest to Cursor", "Distance", "Health" },
 	CrosshairMode = { "Auto", "Cursor", "Center" },
 }
 
 local BOOLS = {
 	Enabled = true, RequireTool = true, Sticky = true, ShowFov = true, VisibleCheck = true, TeamCheck = true,
-	ForceFieldCheck = true, HealthCheck = true, KnockedCheck = true, AutoLead = true,
+	ForceFieldCheck = true, HealthCheck = true, KnockedCheck = true,
+	SmoothXOn = true, SmoothYOn = true, PredXOn = true, PredYOn = true,
 }
 
 -- The mouse side buttons as keybinds. A keybind is normally an Enum.KeyCode or an Enum.UserInputType; a side
@@ -309,23 +322,9 @@ local function createAim(userOpts)
 		return rootPart and rootPart.Position or cam.CFrame.Position
 	end
 
-	local pingMs, pingAt = 0, -10
-	local function readPing(now)
-		if now - pingAt < 0.5 then
-			return
-		end
-		pingAt = now
-		pcall(function()
-			pingMs = game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
-		end)
-	end
-
+	-- how far ahead (seconds) a moving target is led; Prediction X / Y then scale it per axis
 	local function leadSeconds()
-		local ms = S.LeadMs
-		if S.AutoLead then
-			ms = ms + pingMs * 0.5
-		end
-		return ms / 1000
+		return S.LeadMs / 1000
 	end
 
 	local function leadVector(info, lead, cam)
@@ -342,9 +341,12 @@ local function createAim(userOpts)
 			return Vector3.new(0, 0, 0)
 		end
 		local a = vel * lead
-		-- prediction per axis: X = sideways on screen, Y = up / down on screen (100 = full lead)
+		-- prediction per axis: X = sideways on screen, Y = up / down on screen.
+		-- The number 1..20 is tenths of a normal lead (10 = a normal lead, 20 = double); an axis that is off gets none.
+		local fx = S.PredXOn and (S.PredX / 10) or 0
+		local fy = S.PredYOn and (S.PredY / 10) or 0
 		local right, up = cam.CFrame.RightVector, cam.CFrame.UpVector
-		a = a + right * (a:Dot(right) * (S.PredX / 100 - 1)) + up * (a:Dot(up) * (S.PredY / 100 - 1))
+		a = a + right * (a:Dot(right) * (fx - 1)) + up * (a:Dot(up) * (fy - 1))
 		if a.Magnitude > S.MaxLeadStuds then
 			a = a.Unit * S.MaxLeadStuds
 		end
@@ -435,13 +437,26 @@ local function createAim(userOpts)
 		return { plr = plr, info = info, part = part, point = point, screen = screen, off = off, dist = d, health = info.hum.Health }
 	end
 
+	-- lower is better: Target By decides what counts
 	local function score(t)
-		return t.off -- always the player closest to the crosshair
+		local by = S.TargetBy
+		if by == "Distance" then
+			return t.dist -- nearest to you
+		elseif by == "Health" then
+			return t.health -- lowest health
+		end
+		return t.off -- closest to the cursor / crosshair
+	end
+
+	-- 1..20 -> how soft the aim is (0 = snap). Returns the share of the remaining gap closed this frame.
+	local function smoothShare(on, amount, dt)
+		local sm = on and (amount * 0.045) or 0 -- 1 -> 0.045 ... 20 -> 0.9
+		return 1 - sm ^ (dt * 60)
 	end
 
 	local function applyAim(cam, t, ref, dt)
-		local sm = math.clamp(S.Smoothness, 0, 99) / 100
-		local a = 1 - sm ^ (dt * 60)
+		local ax = smoothShare(S.SmoothXOn, S.SmoothX, dt)
+		local ay = smoothShare(S.SmoothYOn, S.SmoothY, dt)
 		if S.AimMethod == "Mouse" and moveRel ~= nil then
 			local dx, dy = t.screen.X - ref.X, t.screen.Y - ref.Y
 			if math.sqrt(dx * dx + dy * dy) < 2 then
@@ -449,8 +464,7 @@ local function createAim(userOpts)
 				return
 			end
 			-- close only part of the gap per frame: the mouse lands a frame late, a bigger step overshoots
-			local g = math.min(a, 0.4)
-			local sx, sy = dx * g, dy * g
+			local sx, sy = dx * math.min(ax, 0.4), dy * math.min(ay, 0.4)
 			local len = math.sqrt(sx * sx + sy * sy)
 			if len > 80 then
 				sx, sy = sx * 80 / len, sy * 80 / len
@@ -464,8 +478,19 @@ local function createAim(userOpts)
 				pcall(moveRel, mx, my)
 			end
 		else
+			-- camera: turn sideways (yaw) with the X smoothness and up / down (pitch) with the Y smoothness
 			local cf = cam.CFrame
-			cam.CFrame = cf:Lerp(CFrame.lookAt(cf.Position, t.point), a)
+			local want = t.point - cf.Position
+			if want.Magnitude < 0.001 then
+				return
+			end
+			local wl, cl = want.Unit, cf.LookVector
+			local cy, cp = math.atan2(-cl.X, -cl.Z), math.asin(math.clamp(cl.Y, -1, 1))
+			local wy, wp = math.atan2(-wl.X, -wl.Z), math.asin(math.clamp(wl.Y, -1, 1))
+			local dyaw = (wy - cy + math.pi) % (2 * math.pi) - math.pi -- the short way round
+			local yaw = cy + dyaw * ax
+			local pitch = math.clamp(cp + (wp - cp) * ay, -1.5, 1.5)
+			cam.CFrame = CFrame.new(cf.Position) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
 		end
 	end
 
@@ -487,7 +512,6 @@ local function createAim(userOpts)
 			return
 		end
 		table.clear(clsCache)
-		readPing(now)
 		local ref, myPos, camPos, lead = refPoint(cam), originPos(cam), cam.CFrame.Position, leadSeconds()
 		lastRef = ref
 
@@ -516,7 +540,7 @@ local function createAim(userOpts)
 			end
 		end
 
-		-- do not hop between two players that are about equally close: switch only when the new one is clearly closer
+		-- do not hop between two players that score about the same: switch only when the new one is clearly better
 		if best and target and target.plr ~= best.plr and target.plr.Parent then
 			local curInfo = getInfo(target.plr)
 			local cur = curInfo and evaluate(cam, target.plr, curInfo, ref, myPos, camPos, lead)
@@ -722,14 +746,11 @@ local SECTIONS = {
 		{ id = "aim", title = "Aim Assist", switch = "Enabled", key = true, panel = "main" },
 		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
 		{ id = "sticky", title = "Sticky Target", switch = "Sticky" },
-		
-			
-		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
-			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
 	} },
 	{ title = "options", rows = {
 		{ id = "method", title = "Aim Method", dropdown = "AimMethod", dropW = 115 },
 		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 115 },
+		{ id = "targetby", title = "Target By", dropdown = "TargetBy", dropW = 135 },
 		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 115 },
 	} },
 	{ title = "fov", rows = {
@@ -745,10 +766,10 @@ local SECTIONS = {
 			inline = { sl("MinHealth", "Min Health", 1, "%d") } },
 	} },
 	{ title = "tuning", rows = {
-		{ id = "predx", title = "Prediction X-Axis", inline = { sl("PredX", "Amount", 5, "%d%%") } },
-		{ id = "predy", title = "Prediction Y-Axis", inline = { sl("PredY", "Amount", 5, "%d%%") } },
-		{ id = "smoothx", title = "Smoothness X-Axis", inline = { sl("SmoothX", "Amount", 1, "%d%%") } },
-		{ id = "smoothy", title = "Smoothness Y-Axis", inline = { sl("SmoothY", "Amount", 1, "%d%%") } },
+		{ id = "predx", title = "Prediction X-Axis", switch = "PredXOn", inline = { sl("PredX", "Amount", 1, "%d") } },
+		{ id = "predy", title = "Prediction Y-Axis", switch = "PredYOn", inline = { sl("PredY", "Amount", 1, "%d") } },
+		{ id = "smoothx", title = "Smoothness X-Axis", switch = "SmoothXOn", inline = { sl("SmoothX", "Amount", 1, "%d") } },
+		{ id = "smoothy", title = "Smoothness Y-Axis", switch = "SmoothYOn", inline = { sl("SmoothY", "Amount", 1, "%d") } },
 		{ id = "dist", title = "Distance",
 			inline = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
 	} },
