@@ -21,6 +21,8 @@
 --   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at. "Show FOV" only
 --     draws the circle (off by default); the limit itself always applies. The little color box at the far right of
 --     that row sets the circle's color: click it for the picker (color square, hue bar, hex, transparency).
+--     The picker has two tabs: "outline" (the ring) and "fill" (the inside of the circle). Fill has its own color
+--     and a Fill slider, 0..100 (0 = no fill, the default; 100 = solid).
 --   * Target By picks WHO is aimed at among the players inside the circle:
 --       Closest to Cursor (default) = the one nearest the crosshair on screen
 --       Distance                    = the one nearest to you in the world
@@ -57,6 +59,7 @@ local CONFIG = {
 	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
 	TargetBy = "Closest to Cursor", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
 	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = false, FovColor = Color3.fromRGB(255, 255, 255), FovTransparency = 50,
+	FovFillColor = Color3.fromRGB(255, 255, 255), FovFill = 0,
 	SmoothXOn = false, SmoothX = 7, SmoothYOn = false, SmoothY = 7,
 	PredXOn = false, PredX = 10, PredYOn = false, PredY = 10,
 	VisibleCheck = false, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
@@ -64,7 +67,7 @@ local CONFIG = {
 }
 
 local RANGES = {
-	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 }, FovTransparency = { 0, 100 },
+	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 }, FovTransparency = { 0, 100 }, FovFill = { 0, 100 },
 	SmoothX = { 1, 20 }, SmoothY = { 1, 20 }, PredX = { 1, 20 }, PredY = { 1, 20 },
 	LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
 }
@@ -687,11 +690,11 @@ local function createAim(userOpts)
 			setArmed(false)
 			return true
 		end
-		if name == "FovColor" then
+		if name == "FovColor" or name == "FovFillColor" then
 			if typeof(value) ~= "Color3" then
 				return false
 			end
-			S.FovColor = value
+			S[name] = value
 			return true
 		end
 		if ENUMS[name] then
@@ -992,6 +995,8 @@ function Aim.build(container, ctx)
 		fov.Position = UDim2.fromOffset(ref.X, ref.Y)
 		fovLine.Color = api:Get("FovColor")
 		fovLine.Transparency = api:Get("FovTransparency") / 100
+		fov.BackgroundColor3 = api:Get("FovFillColor")
+		fov.BackgroundTransparency = 1 - api:Get("FovFill") / 100 -- 0 = no fill (invisible), 100 = solid
 		fov.Visible = true
 	end)
 
@@ -1418,7 +1423,7 @@ function Aim.build(container, ctx)
 	-- A color picker: a saturation / brightness square with a hue bar down its right side, a hex box, and a
 	-- transparency slider under the hex. colorKey = the Color3 setting, alphaKey = its transparency setting
 	-- (0 = solid, 100 = invisible). Drag in the square / on the bar, or type a hex.
-	local function addColorPicker(parent, order, colorKey, alphaKey)
+	local function addColorPicker(parent, order, colorKey, alphaKey, alphaLabel)
 		local SQ_H, BAR_W = 96, 14
 		local h, s, v = api:Get(colorKey):ToHSV()
 
@@ -1529,7 +1534,7 @@ function Aim.build(container, ctx)
 		end)
 
 		-- transparency, under the hex
-		addInlineSlider(holder, 3, sl(alphaKey, "Transparency", 1, "%d"), nameWidth("Transparency"))
+		addInlineSlider(holder, 3, sl(alphaKey, alphaLabel or "Transparency", 1, "%d"), nameWidth(alphaLabel or "Transparency"))
 
 		place()
 	end
@@ -1540,7 +1545,52 @@ function Aim.build(container, ctx)
 			addShowInList(inner, 1, row.id)
 			addModeDropdown(inner, 2)
 		elseif row.panel == "fovcolor" then
-			addColorPicker(inner, 1, "FovColor", "FovTransparency")
+			-- two tabs: the ring ("outline") and the inside of the circle ("fill"), each with its own picker
+			local tabs = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, inner)
+			local body = mk("Frame", {
+				LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+			}, inner)
+			local buttons, current = {}, nil
+			local function show(which)
+				if current == which then
+					return
+				end
+				current = which
+				for name, b in pairs(buttons) do
+					local on = name == which
+					tw(b, FAST, { BackgroundTransparency = on and 0.85 or 1 })
+					b.TextColor3 = on and T.TEXT_ACTIVE or T.TEXT_IDLE
+				end
+				body:ClearAllChildren()
+				if which == "outline" then
+					addColorPicker(body, 1, "FovColor", "FovTransparency")
+				else
+					addColorPicker(body, 1, "FovFillColor", "FovFill", "Fill")
+				end
+			end
+			for i, name in ipairs({ "outline", "fill" }) do
+				local b = mk("TextButton", {
+					Text = name, AutoButtonColor = false, Size = UDim2.new(0.5, i == 1 and -2 or 0, 1, 0),
+					Position = UDim2.new(i == 1 and 0 or 0.5, i == 1 and 0 or 2, 0, 0),
+					BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
+					Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = T.TEXT_IDLE,
+				}, tabs)
+				buttons[name] = b
+				b.MouseEnter:Connect(function()
+					if current ~= name then
+						b.TextColor3 = T.TEXT_HOVER
+					end
+				end)
+				b.MouseLeave:Connect(function()
+					if current ~= name then
+						b.TextColor3 = T.TEXT_IDLE
+					end
+				end)
+				b.Activated:Connect(function()
+					show(name)
+				end)
+			end
+			show("outline")
 		end
 	end
 
