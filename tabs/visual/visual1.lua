@@ -300,6 +300,28 @@ local function createEsp(userOpts, hubOf)
 	local frameId = 0
 	local warned = false
 	local curFade = 1 -- distance fade of the player being drawn (1 = solid)
+	local fontId = 2 -- the Drawing font of the ESP text (set by visual2.lua's Font drop-down)
+
+	-- visual2.lua's api (getgenv().Y1_ESPCOLORS): fonts, and the colors of Target / Friendly / Enemy / teams
+	local function colorsApi()
+		local okG, g = pcall(getgenv)
+		local c = okG and type(g) == "table" and g.Y1_ESPCOLORS or nil
+		if type(c) == "table" and type(c.ColorFor) == "function" then
+			return c
+		end
+		return nil
+	end
+
+	local function espFont()
+		local c = colorsApi()
+		if c and type(c.FontId) == "function" then
+			local ok, id = pcall(c.FontId, c)
+			if ok and type(id) == "number" then
+				return id
+			end
+		end
+		return 2
+	end
 	local hitAt = nil -- when a hit marker was last triggered
 	local hitE = { items = {}, used = {}, shown = {}, parts = {} } -- the hit marker's own drawing objects
 
@@ -388,7 +410,7 @@ local function createEsp(userOpts, hubOf)
 		d.Text, d.Size, d.Color, d.Center = str, TEXT_SIZE, color, center and true or false
 		d.Outline, d.OutlineColor, d.Transparency = true, BLACK, curFade * (alpha or 1)
 		pcall(function()
-			d.Font = 2
+			d.Font = fontId
 		end)
 		d.Position, d.Visible = Vector2.new(px(x), px(y)), true
 		local w = #str * TEXT_SIZE * 0.5
@@ -470,8 +492,8 @@ local function createEsp(userOpts, hubOf)
 		hatSin[i] = math.sin(i / HAT_SIDES * math.pi * 2)
 	end
 
-	local function drawHat(e, head, cam)
-		local hp, color = head.Position, S.HatColor
+	local function drawHat(e, head, cam, color)
+		local hp = head.Position
 		local base = Vector3.new(hp.X, hp.Y + head.Size.Y * 0.5 - 0.05, hp.Z)
 		local apex = base + Vector3.new(0, 0.8, 0)
 		local sApex, zApex = toScreen(cam, apex)
@@ -501,7 +523,7 @@ local function createEsp(userOpts, hubOf)
 	end
 
 	-- an arrow around the middle of the screen, pointing at a player who is off screen
-	local function drawArrow(e, cam, vp, pos)
+	local function drawArrow(e, cam, vp, pos, color)
 		local rel = cam.CFrame:PointToObjectSpace(pos)
 		local dx, dy = rel.X, -rel.Y
 		local len = math.sqrt(dx * dx + dy * dy)
@@ -523,7 +545,7 @@ local function createEsp(userOpts, hubOf)
 		local t = draw(e, "arrow", "Triangle", 2)
 		if t then
 			t.PointA, t.PointB, t.PointC = tip, b, c
-			t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = S.ArrowColor, true, 1, curFade, true
+			t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = color, true, 1, curFade, true
 		end
 	end
 
@@ -624,6 +646,20 @@ local function createEsp(userOpts, hubOf)
 			end
 		end
 
+		-- colors set in visual2.lua / players.lua: a player marked Target / Friendly / Enemy (whose type is switched on)
+		-- is drawn in that color in EVERY visual; visual2's team colors come after the visible color
+		local setCol, roleCol = nil, nil
+		local cApi = colorsApi()
+		if cApi then
+			local okC, c, kind = pcall(cApi.ColorFor, cApi, plr)
+			if okC and c then
+				setCol = c
+				if kind ~= "Team" then
+					roleCol = c
+				end
+			end
+		end
+
 		if dropped then
 			if S.HitMarker and not isSelf then
 				hitAt = now
@@ -644,7 +680,7 @@ local function createEsp(userOpts, hubOf)
 		local onScreen = rv.Z > 0 and rv.X > -40 and rv.X < vp.X + 40 and rv.Y > -40 and rv.Y < vp.Y + 40
 		if not onScreen then
 			if S.Arrows and not isSelf then
-				drawArrow(e, cam, vp, rp)
+				drawArrow(e, cam, vp, rp, roleCol or S.ArrowColor)
 			end
 			return
 		end
@@ -679,16 +715,21 @@ local function createEsp(userOpts, hubOf)
 			seen = canSee(cam, char, head)
 		end
 		local function pick(base)
+			if roleCol then
+				return roleCol
+			end
 			if seen then
 				return S.VisibleColor
 			end
-			return teamCol or base
+			return setCol or teamCol or base
 		end
 
 		-- box, corner box, fill (plain or gradient)
 		if S.Box then
 			if S.Fill then
 				local fillT = 1 - S.FillTransparency / 100
+				local fillC1 = pick(S.FillColor)
+				local fillC2 = roleCol and roleCol:Lerp(BLACK, 0.6) or S.FillColor2
 				if S.FillGradient then
 					-- whole pixel rows that touch but never overlap, so the see-through fill has no seams or stripes
 					local STEPS = math.clamp(math.floor(h / 3), 6, 40)
@@ -696,12 +737,12 @@ local function createEsp(userOpts, hubOf)
 					for i = 1, STEPS do
 						local nextY = (i == STEPS) and px(y2) or px(y1 + h * i / STEPS)
 						if nextY > prev then
-							rect(e, "fg" .. i, x1, prev, w, nextY - prev, lerpColor(S.FillColor, S.FillColor2, (i - 0.5) / STEPS), true, 1, fillT, 0)
+							rect(e, "fg" .. i, x1, prev, w, nextY - prev, lerpColor(fillC1, fillC2, (i - 0.5) / STEPS), true, 1, fillT, 0)
 						end
 						prev = nextY
 					end
 				else
-					rect(e, "fill", x1, y1, w, h, S.FillColor, true, 1, fillT, 0)
+					rect(e, "fill", x1, y1, w, h, fillC1, true, 1, fillT, 0)
 				end
 			end
 			local boxCol = pick(S.BoxColor)
@@ -750,11 +791,11 @@ local function createEsp(userOpts, hubOf)
 			top1[#top1 + 1] = { "name", S.NameType == "Username" and plr.Name or plr.DisplayName, pick(S.NameColor) }
 		end
 		if S.HealthText and S.HealthTextPos == "Name" then
-			top1[#top1 + 1] = { "hptext", "[" .. math.floor(hp + 0.5) .. "]", S.HealthTextColor }
+			top1[#top1 + 1] = { "hptext", "[" .. math.floor(hp + 0.5) .. "]", pick(S.HealthTextColor) }
 		end
 		local distStr = S.DistanceUnit == "Meters" and ("[" .. math.floor(dist * STUD_TO_M + 0.5) .. " m]") or ("[" .. math.floor(dist + 0.5) .. " studs]")
 		if S.Distance and S.Tool then
-			top1[#top1 + 1] = { "dist", distStr, S.DistanceColor }
+			top1[#top1 + 1] = { "dist", distStr, pick(S.DistanceColor) }
 		end
 		if #top1 > 0 then
 			local total, objs = 0, {}
@@ -792,7 +833,7 @@ local function createEsp(userOpts, hubOf)
 		-- health text next to the bar: right aligned, at the height of the bar's top
 		if S.HealthText and S.HealthTextPos == "Health Bar" then
 			local str = "[" .. math.floor(hp + 0.5) .. "]"
-			local d, tw = label(e, "hptextbar", str, 0, 0, S.HealthTextColor, false)
+			local d, tw = label(e, "hptextbar", str, 0, 0, pick(S.HealthTextColor), false)
 			if d then
 				local ty = math.clamp(y2 - h * frac - TEXT_SIZE * 0.5, y1 - 2, y2 - TEXT_SIZE)
 				d.Position = Vector2.new(px(bx - 3 - tw), px(ty))
@@ -803,18 +844,18 @@ local function createEsp(userOpts, hubOf)
 		local under = y2 + 2
 		local tool = S.Tool and char:FindFirstChildOfClass("Tool") or nil
 		if tool then
-			label(e, "tool", tool.Name, cx, under, S.ToolColor, true)
+			label(e, "tool", tool.Name, cx, under, pick(S.ToolColor), true)
 			under = under + TEXT_SIZE
 		end
 		if S.Distance and not S.Tool then
-			label(e, "distu", distStr, cx, under, S.DistanceColor, true)
+			label(e, "distu", distStr, cx, under, pick(S.DistanceColor), true)
 			under = under + TEXT_SIZE
 		end
 
 		-- right of the box: rig type, then the flags
 		local ry = y1
 		if S.RigType then
-			label(e, "rig", isR15 and "R15" or "R6", x2 + 5, ry, S.RigColor, false)
+			label(e, "rig", isR15 and "R15" or "R6", x2 + 5, ry, pick(S.RigColor), false)
 			ry = ry + TEXT_SIZE
 		end
 		if S.Flags then
@@ -834,7 +875,7 @@ local function createEsp(userOpts, hubOf)
 				list[#list + 1] = "healing"
 			end
 			for i = 1, #list do
-				label(e, "flag" .. i, list[i], x2 + 5, ry, S.FlagsColor, false)
+				label(e, "flag" .. i, list[i], x2 + 5, ry, pick(S.FlagsColor), false)
 				ry = ry + TEXT_SIZE
 			end
 		end
@@ -865,7 +906,7 @@ local function createEsp(userOpts, hubOf)
 			local sb, zb = toScreen(cam, head.Position + head.CFrame.LookVector * 8)
 			if za > 0 and zb > 0 then
 				line(e, "lookO", sa, sb, BLACK, 3, 1)
-				line(e, "look", sa, sb, S.LookColor, 1, 2)
+				line(e, "look", sa, sb, pick(S.LookColor), 1, 2)
 			end
 		end
 
@@ -876,12 +917,12 @@ local function createEsp(userOpts, hubOf)
 				local scale = pxPerStud
 				local r = math.max(2, head.Size.Y * 0.45 * scale)
 				circle(e, "hdO", sh, r + 1, BLACK, false, 3, 1)
-				circle(e, "hd", sh, r, S.HeadDotColor, true, 1, 2)
+				circle(e, "hd", sh, r, pick(S.HeadDotColor), true, 1, 2)
 			end
 		end
 
 		if S.ChinaHat and head then
-			drawHat(e, head, cam)
+			drawHat(e, head, cam, pick(S.HatColor))
 		end
 
 		-- trails: where the player's feet have been over the last TrailLength seconds, fading with age
@@ -905,7 +946,7 @@ local function createEsp(userOpts, hubOf)
 				local sa, za = toScreen(cam, a.p)
 				local sb, zb = toScreen(cam, bp)
 				if za > 0 and zb > 0 then
-					line(e, "tr" .. i, sa, sb, S.TrailColor, 2, 1, 1 - (now - a.t) / S.TrailLength)
+					line(e, "tr" .. i, sa, sb, pick(S.TrailColor), 2, 1, 1 - (now - a.t) / S.TrailLength)
 				end
 			end
 		else
@@ -915,6 +956,7 @@ local function createEsp(userOpts, hubOf)
 
 	local function step()
 		frameId = frameId + 1
+		fontId = espFont()
 		local cam = workspace.CurrentCamera
 		local show = running and armed and S.Enabled and Lib ~= nil and cam ~= nil and not uiShown()
 		local origin, vp = nil, nil
@@ -2157,6 +2199,9 @@ function Visual1.build(container, ctx)
 			}, pvOv)
 		end)
 		t.Text, t.TextColor3 = str, color
+		local ca = env and env.Y1_ESPCOLORS
+		local fid = (type(ca) == "table" and type(ca.FontId) == "function") and ca:FontId() or 2
+		t.Font = ({ [0] = Enum.Font.Gotham, [1] = Enum.Font.SourceSans, [2] = Enum.Font.RobotoMono, [3] = Enum.Font.Code })[fid] or Enum.Font.Gotham
 		t.TextTransparency, t.TextStrokeTransparency = 1 - (alpha or 1), 1 - (alpha or 1)
 		t.AnchorPoint = Vector2.new(align == "c" and 0.5 or (align == "r" and 1 or 0), 0)
 		t.TextXAlignment = align == "c" and Enum.TextXAlignment.Center or (align == "r" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left)
