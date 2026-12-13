@@ -19,6 +19,10 @@
 -- role. If nobody has the role yet the button simply has nothing to color. Priority: Target > Friendly > Enemy >
 -- team color.
 --
+-- CONFIG SAVE / LOAD (main/configsave.lua): the font, the three type buttons + colors and every team's button +
+-- color are saved under the id "esp colors" and restored when a config is loaded (same way aim.lua does it).
+-- Which player has which role is saved by main/players.lua.
+--
 -- CONNECTION to visual1.lua (the ESP) and main/players.lua (the player list): everything is shared through
 --   getgenv().Y1_ESPCOLORS     (the api below)
 --     :FontId() / :GetFont() / :SetFont(name)      Drawing font number (0 UI, 1 System, 2 Plex, 3 Monospace) / name
@@ -34,7 +38,7 @@
 --   function, calls it. (main/players.lua may also just read getgenv().Y1_ESPCOLORS.)
 --
 -- Build signature (what visual.lua calls): Visual2.build(page, ctx) -> { Api = colors, Unload = fn }
--- ctx: Make, Theme, NoDragTag, Load
+-- ctx: Make, Theme, NoDragTag, Load (and Hub / Parent.Hub for the config save)
 
 local FONTS = { "UI", "System", "Plex", "Monospace" }
 local FONT_ID = { UI = 0, System = 1, Plex = 2, Monospace = 3 } -- the Drawing library's Font numbers
@@ -295,6 +299,65 @@ function Visual2.build(container, ctx)
 	local api = createColors()
 	if env then
 		env.Y1_ESPCOLORS = api
+	end
+
+	-- config save / load (main/configsave.lua): restore the saved settings, and let the hub read the current ones.
+	-- Saved: the font, the three types (button + color) and every team (button + color).
+	local hubRef = ctx.Hub or (ctx.Parent and ctx.Parent.Hub) or (env and env.HUB_UI)
+	local CFG_ID = "esp colors"
+	local function cfgGet()
+		local S = api.Settings
+		local roles, teams = {}, {}
+		for _, role in ipairs(ROLES) do
+			roles[role] = { Enabled = S.Roles[role].Enabled, Color = S.Roles[role].Color }
+		end
+		for name, t in pairs(S.Teams) do
+			teams[name] = { Enabled = t.Enabled, Color = t.Color }
+		end
+		return { Font = S.Font, Roles = roles, Teams = teams }
+	end
+	if hubRef and type(hubRef.GetPending) == "function" and type(hubRef.Register) == "function" then
+		local init = hubRef.GetPending(CFG_ID)
+		if type(init) == "table" then
+			if type(init.Font) == "string" then
+				api:SetFont(init.Font)
+			end
+			if type(init.Roles) == "table" then
+				for _, role in ipairs(ROLES) do
+					local r = init.Roles[role]
+					if type(r) == "table" then
+						if typeof(r.Color) == "Color3" then
+							api:SetRoleColor(role, r.Color)
+						end
+						if r.Enabled ~= nil then
+							api:SetRoleEnabled(role, r.Enabled == true)
+						end
+					end
+				end
+			end
+			if type(init.Teams) == "table" then
+				-- a saved team that is not in this game right now keeps its settings (it shows up when the team does)
+				local S = api.Settings
+				for name, t in pairs(init.Teams) do
+					if type(name) == "string" and type(t) == "table" then
+						local cur = S.Teams[name]
+						if cur == nil then
+							cur = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) }
+							S.Teams[name] = cur
+						end
+						if typeof(t.Color) == "Color3" then
+							cur.Color = t.Color
+						end
+						if t.Enabled ~= nil then
+							cur.Enabled = t.Enabled == true
+						end
+					end
+				end
+			end
+		end
+		hubRef.Register(CFG_ID, cfgGet)
+	else
+		hubRef = nil
 	end
 
 	local function tw(obj, info, props)
@@ -948,6 +1011,9 @@ function Visual2.build(container, ctx)
 		end
 		running = false
 		closePanel()
+		if hubRef and type(hubRef.Unregister) == "function" then
+			hubRef.Unregister(CFG_ID, cfgGet)
+		end
 		for i = 1, #conns do
 			pcall(function()
 				conns[i]:Disconnect()
