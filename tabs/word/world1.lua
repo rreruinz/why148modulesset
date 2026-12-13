@@ -1,17 +1,23 @@
--- tabs/word/world2.lua  (repo: rreruinz/why148modulesset, path: tabs/word/world2.lua)
--- Roblox Lua.
--- Same look as world1.lua / misc1.lua. Built into the RIGHT "World continued" box by tabs/word/world.lua.
---   atmosphere:  Atmosphere (color, density, offset, haze, glare), No fog
---   time:        Time freeze, Time speed
---   lighting:    Fullbright, Color correction (saturation, contrast, brightness, tint)
---   effects:     Bloom, Blur, Sun rays, Remove game effects
--- Everything is off at start; turning one off (or unloading) puts the game's own values back. Effects made here are
--- named Y1... and are destroyed again when switched off.
+-- tabs/word/world1.lua  (repo: rreruinz/why148modulesset, path: tabs/word/world1.lua)
+-- Roblox Lua. Built into the LEFT "World" box by tabs/word/world.lua.
+-- Same look as misc1.lua: a gradient square toggles a feature, sliders sit under it (drag the bar, click - / +,
+-- or click the number and type). Colors have a small swatch on the right of the row; click it to open the picker.
+--
+--   camera:    Field of view
+--   lighting:  Ambience, Fullbright, Custom exposure, Custom brightness, No shadows, Color correction
+--   fog:       Custom fog, No fog, Atmosphere (color, density, offset, haze, glare)
+--   time:      Custom time, Time freeze, Time speed
+--   effects:   Bloom, Blur, Sun rays, Remove game effects
+--
+-- Everything is off at start. Turning a feature off (or unloading) puts the game's own value back. While one is on it
+-- is re-applied every frame. Effects made here are named Y1... and are destroyed again when switched off.
+-- Features that write the same value (Custom fog / No fog, Custom time / Time freeze / Time speed, Ambience /
+-- Fullbright) should not be on at the same time.
 -- build(container, ctx) returns { Features, Unload }
 
-local World2 = {}
+local World1 = {}
 
-function World2.build(container, ctx)
+function World1.build(container, ctx)
 	local mk = ctx.Make
 	local T = ctx.Theme or {}
 	local TweenService = game:GetService("TweenService")
@@ -127,6 +133,133 @@ function World2.build(container, ctx)
 	end
 
 	local DEFS = {
+		{
+			id = "fov", title = "Field of view",
+			sliders = { { key = "fov", name = "FOV", min = 1, max = 120, step = 1, value = 70, fmt = "%d" } },
+			capture = function(o)
+				local c = workspace.CurrentCamera
+				o.fov = c and c.FieldOfView
+			end,
+			apply = function(f)
+				local c = workspace.CurrentCamera
+				if c then
+					c.FieldOfView = f.v.fov
+				end
+			end,
+			restore = function(o)
+				local c = workspace.CurrentCamera
+				if c and o.fov then
+					c.FieldOfView = o.fov
+				end
+			end,
+		},
+		{
+			id = "ambience", title = "Ambience", color = { key = "color", value = Lighting.Ambient },
+			capture = function(o)
+				o.ambient, o.outdoor = Lighting.Ambient, Lighting.OutdoorAmbient
+			end,
+			apply = function(f)
+				Lighting.Ambient = f.v.color
+				Lighting.OutdoorAmbient = f.v.color
+			end,
+			restore = function(o)
+				if o.ambient then
+					Lighting.Ambient = o.ambient
+					Lighting.OutdoorAmbient = o.outdoor
+				end
+			end,
+		},
+		{
+			id = "fog", title = "Custom fog", color = { key = "color", value = Lighting.FogColor },
+			sliders = { { key = "dist", name = "Distance", min = 10, max = 5000, step = 10, value = startFog, fmt = "%d" } },
+			capture = function(o)
+				o.start, o.fend, o.color = Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor
+				local a = atmosphere()
+				if a then
+					o.atm, o.density, o.haze = a, a.Density, a.Haze
+				end
+			end,
+			apply = function(f)
+				Lighting.FogColor = f.v.color
+				Lighting.FogStart = 0
+				Lighting.FogEnd = f.v.dist
+				local a = atmosphere() -- an Atmosphere draws its own fog over this one, so it is turned down meanwhile
+				if a then
+					if not f.orig.atm then
+						f.orig.atm, f.orig.density, f.orig.haze = a, a.Density, a.Haze
+					end
+					a.Density = 0
+					a.Haze = 0
+				end
+			end,
+			restore = function(o)
+				if o.start then
+					Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor = o.start, o.fend, o.color
+				end
+				if o.atm and o.atm.Parent then
+					o.atm.Density, o.atm.Haze = o.density, o.haze
+				end
+			end,
+		},
+		{
+			id = "exposure", title = "Custom exposure",
+			sliders = { { key = "value", name = "Exposure", min = -5, max = 5, step = 0.1, value = 0, fmt = "%.1f" } },
+			capture = function(o)
+				o.value = Lighting.ExposureCompensation
+			end,
+			apply = function(f)
+				Lighting.ExposureCompensation = f.v.value
+			end,
+			restore = function(o)
+				if o.value ~= nil then
+					Lighting.ExposureCompensation = o.value
+				end
+			end,
+		},
+		{
+			id = "brightness", title = "Custom brightness",
+			sliders = { { key = "value", name = "Brightness", min = 0, max = 10, step = 0.1, value = math.clamp(Lighting.Brightness, 0, 10), fmt = "%.1f" } },
+			capture = function(o)
+				o.value = Lighting.Brightness
+			end,
+			apply = function(f)
+				Lighting.Brightness = f.v.value
+			end,
+			restore = function(o)
+				if o.value ~= nil then
+					Lighting.Brightness = o.value
+				end
+			end,
+		},
+		{
+			id = "time", title = "Custom time",
+			sliders = { { key = "value", name = "Time", min = 0, max = 24, step = 0.1, value = math.clamp(Lighting.ClockTime, 0, 24), fmt = "%.1f" } },
+			capture = function(o)
+				o.value = Lighting.ClockTime
+			end,
+			apply = function(f)
+				Lighting.ClockTime = f.v.value
+			end,
+			restore = function(o)
+				if o.value ~= nil then
+					Lighting.ClockTime = o.value
+				end
+			end,
+		},
+		{
+			id = "noshadows", title = "No shadows",
+			capture = function(o)
+				o.value = Lighting.GlobalShadows
+			end,
+			apply = function()
+				Lighting.GlobalShadows = false
+			end,
+			restore = function(o)
+				if o.value ~= nil then
+					Lighting.GlobalShadows = o.value
+				end
+			end,
+		},
 		{
 			id = "atmosphere", title = "Atmosphere", color = { key = "color", value = atm0 and atm0.Color or Color3.fromRGB(199, 199, 199) },
 			sliders = {
@@ -326,9 +459,10 @@ function World2.build(container, ctx)
 	}
 
 	local SECTIONS = {
-		{ title = "atmosphere", ids = { "atmosphere", "nofog" } },
-		{ title = "time", ids = { "freeze", "speed" } },
-		{ title = "lighting", ids = { "fullbright", "colorcorrection" } },
+		{ title = "camera", ids = { "fov" } },
+		{ title = "lighting", ids = { "ambience", "fullbright", "exposure", "brightness", "noshadows", "colorcorrection" } },
+		{ title = "fog", ids = { "fog", "nofog", "atmosphere" } },
+		{ title = "time", ids = { "time", "freeze", "speed" } },
 		{ title = "effects", ids = { "bloom", "blur", "sunrays", "noeffects" } },
 	}
 
@@ -376,7 +510,7 @@ function World2.build(container, ctx)
 	-- UI
 	---------------------------------------------------------------------
 	local list = mk("ScrollingFrame", {
-		Name = "World2List", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
+		Name = "World1List", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1),
 		ScrollBarThickness = 3, ScrollBarImageColor3 = C.OUTLINE, CanvasSize = UDim2.new(0, 0, 0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
 		ElasticBehavior = Enum.ElasticBehavior.Never,
@@ -783,4 +917,4 @@ function World2.build(container, ctx)
 	return { Features = F, Unload = unload }
 end
 
-return World2
+return World1
