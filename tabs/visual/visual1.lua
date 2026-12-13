@@ -27,6 +27,11 @@
 --   Out of View Arrows  an arrow around the middle of the screen toward a player who is off screen   [color]
 --   China Hat           a cone on the head                                           [color]
 --
+-- NEW OPTIONS: Look Line, Head Dot, Gradient Fill, Team Check / Team Colors, Visible Check (raycast), Distance Fade,
+-- Trails, Self ESP, Tracer origin (Bottom / Center / Top / Mouse), Hit Marker and Damage Numbers. All of them are
+-- also shown on the self preview (the preview plays a demo hit every 2.4 s; Distance Fade and Self ESP have
+-- nothing to show there).
+--
 -- PREVIEW: every option that is turned on is ALSO drawn on your own preview model (the pop-out made by
 -- tabs/visual/selfplayermodel.lua, getgenv().Y1_SELFMODEL), with normal gui objects in an overlay on top of the
 -- model's ViewportFrame. So you can see every option without hiding the ui and without another player. The preview
@@ -62,10 +67,23 @@ local CONFIG = {
 	Tracers = false, TracerColor = Color3.fromRGB(255, 255, 255),
 	Arrows = false, ArrowColor = Color3.fromRGB(255, 80, 80),
 	ChinaHat = false, HatColor = Color3.fromRGB(255, 200, 60),
+	LookLine = false, LookColor = Color3.fromRGB(255, 120, 120),
+	HeadDot = false, HeadDotColor = Color3.fromRGB(255, 255, 255),
+	FillGradient = false, FillColor2 = Color3.fromRGB(80, 80, 255),
+	TeamCheck = false, TeamColor = false,
+	VisibleCheck = false, VisibleColor = Color3.fromRGB(80, 255, 120),
+	DistanceFade = false, FadeDistance = 500,
+	Trails = false, TrailColor = Color3.fromRGB(120, 200, 255), TrailLength = 1.5,
+	SelfEsp = false,
+	TracerOrigin = "Bottom",
+	HitMarker = false, HitColor = Color3.fromRGB(255, 255, 255),
+	DamageNumbers = false, DamageColor = Color3.fromRGB(255, 90, 90),
 }
 
 local RANGES = {
 	FillTransparency = { 0, 100 },
+	FadeDistance = { 50, 3000 },
+	TrailLength = { 0.3, 4 },
 }
 
 local ENUMS = {
@@ -73,18 +91,22 @@ local ENUMS = {
 	HealthTextPos = { "Name", "Health Bar" },
 	NameType = { "Username", "Display Name" },
 	DistanceUnit = { "Studs", "Meters" },
+	TracerOrigin = { "Bottom", "Center", "Top", "Mouse" },
 }
 
 local BOOLS = {
 	Enabled = true, Box = true, CornerBox = true, Fill = true, HealthBar = true, HealthText = true, HealthGradient = true,
 	Skeleton = true, Name = true, Distance = true, Tool = true, RigType = true, Flags = true, Tracers = true,
-	Arrows = true, ChinaHat = true,
+	Arrows = true, ChinaHat = true, LookLine = true, HeadDot = true, FillGradient = true, TeamCheck = true,
+	TeamColor = true, VisibleCheck = true, DistanceFade = true, Trails = true, SelfEsp = true, HitMarker = true,
+	DamageNumbers = true,
 }
 
 local COLORS = {
 	BoxColor = true, FillColor = true, HealthBarColor = true, HealthTextColor = true, HealthLowColor = true,
 	SkeletonColor = true, NameColor = true, DistanceColor = true, ToolColor = true, RigColor = true,
-	FlagsColor = true, TracerColor = true, ArrowColor = true, HatColor = true,
+	FlagsColor = true, TracerColor = true, ArrowColor = true, HatColor = true, LookColor = true, HeadDotColor = true,
+	FillColor2 = true, VisibleColor = true, TrailColor = true, HitColor = true, DamageColor = true,
 }
 
 -- The mouse side buttons as keybinds. A keybind is normally an Enum.KeyCode or an Enum.UserInputType; a side
@@ -277,6 +299,9 @@ local function createEsp(userOpts, hubOf)
 	local store = {} -- [player] = { items, used, shown, hp, hurtAt, healAt, char, parts }
 	local frameId = 0
 	local warned = false
+	local curFade = 1 -- distance fade of the player being drawn (1 = solid)
+	local hitAt = nil -- when a hit marker was last triggered
+	local hitE = { items = {}, used = {}, shown = {}, parts = {} } -- the hit marker's own drawing objects
 
 	local function entry(plr)
 		local e = store[plr]
@@ -337,11 +362,11 @@ local function createEsp(userOpts, hubOf)
 		return math.floor(v + 0.5)
 	end
 
-	local function line(e, name, a, b, color, thick, z)
+	local function line(e, name, a, b, color, thick, z, alpha)
 		local d = draw(e, name, "Line", z)
 		if d then
 			d.From, d.To = Vector2.new(px(a.X), px(a.Y)), Vector2.new(px(b.X), px(b.Y))
-			d.Color, d.Thickness, d.Transparency, d.Visible = color, thick, 1, true
+			d.Color, d.Thickness, d.Transparency, d.Visible = color, thick, curFade * (alpha or 1), true
 		end
 	end
 
@@ -350,18 +375,18 @@ local function createEsp(userOpts, hubOf)
 		local d = draw(e, name, "Square", z)
 		if d then
 			d.Position, d.Size = Vector2.new(px(x), px(y)), Vector2.new(px(w), px(h))
-			d.Color, d.Filled, d.Thickness, d.Transparency, d.Visible = color, filled, thick, transp or 1, true
+			d.Color, d.Filled, d.Thickness, d.Transparency, d.Visible = color, filled, thick, (transp or 1) * curFade, true
 		end
 	end
 
 	-- a text object (left aligned unless center), returns the object and its width
-	local function label(e, name, str, x, y, color, center)
+	local function label(e, name, str, x, y, color, center, alpha)
 		local d = draw(e, name, "Text", 5)
 		if not d then
 			return nil, 0
 		end
 		d.Text, d.Size, d.Color, d.Center = str, TEXT_SIZE, color, center and true or false
-		d.Outline, d.OutlineColor, d.Transparency = true, BLACK, 1
+		d.Outline, d.OutlineColor, d.Transparency = true, BLACK, curFade * (alpha or 1)
 		pcall(function()
 			d.Font = 2
 		end)
@@ -374,6 +399,15 @@ local function createEsp(userOpts, hubOf)
 			w = b.X
 		end
 		return d, w
+	end
+
+	-- a circle (the head dot)
+	local function circle(e, name, pos, r, color, filled, thick, z)
+		local d = draw(e, name, "Circle", z)
+		if d then
+			d.Position, d.Radius, d.NumSides = Vector2.new(px(pos.X), px(pos.Y)), r, 24
+			d.Color, d.Filled, d.Thickness, d.Transparency, d.Visible = color, filled, thick, curFade, true
+		end
 	end
 
 	---------------------------------------------------------------------
@@ -402,8 +436,7 @@ local function createEsp(userOpts, hubOf)
 		end
 	end
 
-	local function drawSkeleton(e, char, isR15, cam)
-		local color = S.SkeletonColor
+	local function drawSkeleton(e, char, isR15, cam, color)
 		if isR15 then
 			for i = 1, #R15_BONES do
 				local a, b = part(e, char, R15_BONES[i][1]), part(e, char, R15_BONES[i][2])
@@ -461,7 +494,7 @@ local function createEsp(userOpts, hubOf)
 			local t = draw(e, "hat" .. i, "Triangle", 1)
 			if t then
 				t.PointA, t.PointB, t.PointC = sApex, ring[i], ring[i + 1]
-				t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = color, true, 1, 0.6, true
+				t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = color, true, 1, 0.6 * curFade, true
 			end
 			line(e, "hatr" .. i, ring[i], ring[i + 1], color, 1, 2)
 		end
@@ -485,16 +518,33 @@ local function createEsp(userOpts, hubOf)
 		local o = draw(e, "arrowO", "Triangle", 1)
 		if o then
 			o.PointA, o.PointB, o.PointC = tip, b, c
-			o.Color, o.Filled, o.Thickness, o.Transparency, o.Visible = BLACK, false, 3, 1, true
+			o.Color, o.Filled, o.Thickness, o.Transparency, o.Visible = BLACK, false, 3, curFade, true
 		end
 		local t = draw(e, "arrow", "Triangle", 2)
 		if t then
 			t.PointA, t.PointB, t.PointC = tip, b, c
-			t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = S.ArrowColor, true, 1, 1, true
+			t.Color, t.Filled, t.Thickness, t.Transparency, t.Visible = S.ArrowColor, true, 1, curFade, true
 		end
 	end
 
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	-- true when nothing solid is between the camera and the target part
+	local function canSee(cam, char, target)
+		local ign = { char }
+		if player.Character then
+			ign[#ign + 1] = player.Character
+		end
+		rayParams.FilterDescendantsInstances = ign
+		local from = cam.CFrame.Position
+		return workspace:Raycast(from, target.Position - from, rayParams) == nil
+	end
+
+	local MAX_TRAIL_POINTS = 60
+
 	local function drawPlayer(plr, e, cam, vp, origin, now)
+		local isSelf = plr == player
 		local char = plr.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -503,32 +553,66 @@ local function createEsp(userOpts, hubOf)
 			return
 		end
 		if e.char ~= char then
-			e.char, e.parts, e.hp, e.hurtAt, e.healAt = char, {}, nil, nil, nil
+			e.char, e.parts, e.hp, e.hurtAt, e.healAt, e.trail, e.dmg = char, {}, nil, nil, nil, nil, nil
 		end
 
-		-- health history, for the flags
+		-- health history, for the flags, the hit marker and the damage numbers
 		local hp = hum.Health
+		local dropped = nil
 		if e.hp ~= nil then
 			if hp < e.hp - 0.01 then
 				e.hurtAt = now
+				dropped = e.hp - hp
 			elseif hp > e.hp + 0.01 then
 				e.healAt = now
 			end
 		end
 		e.hp = hp
 
+		-- team check: teammates are not drawn
+		if not isSelf and S.TeamCheck and plr.Team ~= nil and plr.Team == player.Team then
+			return
+		end
+
 		local rp = root.Position
+		local dist = (rp - origin).Magnitude
+
+		-- distance fade: everything gets fainter the further away the player is (gone at FadeDistance)
+		curFade = 1
+		if S.DistanceFade then
+			curFade = math.clamp(1 - dist / S.FadeDistance, 0, 1)
+			if curFade < 0.03 then
+				curFade = 1
+				return
+			end
+		end
+
+		if dropped then
+			if S.HitMarker and not isSelf then
+				hitAt = now
+			end
+			if S.DamageNumbers then
+				e.dmg = e.dmg or {}
+				e.dmg[#e.dmg + 1] = { t = now, amt = dropped, ox = math.random(-14, 14) }
+			end
+		end
+
+		local head = part(e, char, "Head")
+		-- your own character from first person: nothing to draw
+		if isSelf and head and (cam.CFrame.Position - head.Position).Magnitude < 2.5 then
+			return
+		end
+
 		local rv = cam:WorldToViewportPoint(rp)
 		local onScreen = rv.Z > 0 and rv.X > -40 and rv.X < vp.X + 40 and rv.Y > -40 and rv.Y < vp.Y + 40
 		if not onScreen then
-			if S.Arrows then
+			if S.Arrows and not isSelf then
 				drawArrow(e, cam, vp, rp)
 			end
 			return
 		end
 
 		local isR15 = hum.RigType == Enum.HumanoidRigType.R15
-		local head = part(e, char, "Head")
 		local topY = (head and (head.Position.Y + head.Size.Y * 0.5) or (rp.Y + 2.5)) + 0.1
 		local botY = isR15 and (rp.Y - hum.HipHeight - root.Size.Y * 0.5) or (rp.Y - 3)
 		local top = cam:WorldToViewportPoint(Vector3.new(rp.X, topY, rp.Z))
@@ -543,13 +627,35 @@ local function createEsp(userOpts, hubOf)
 		local w = h * 0.58
 		local cx = (top.X + bot.X) * 0.5
 		local x1, y1, x2, y2 = cx - w * 0.5, top.Y, cx + w * 0.5, bot.Y
-		local dist = (rp - origin).Magnitude
 
-		-- box, corner box, fill
+		-- colors: visible color (line of sight) beats the team color, which beats the row's own color
+		local teamCol = (S.TeamColor and plr.Team ~= nil) and plr.TeamColor.Color or nil
+		local seen = false
+		if S.VisibleCheck and head then
+			seen = canSee(cam, char, head)
+		end
+		local function pick(base)
+			if seen then
+				return S.VisibleColor
+			end
+			return teamCol or base
+		end
+
+		-- box, corner box, fill (plain or gradient)
 		if S.Box then
 			if S.Fill then
-				rect(e, "fill", x1, y1, w, h, S.FillColor, true, 1, 1 - S.FillTransparency / 100, 0)
+				local fillT = 1 - S.FillTransparency / 100
+				if S.FillGradient then
+					local STEPS = 12
+					for i = 1, STEPS do
+						local c = lerpColor(S.FillColor, S.FillColor2, (i - 0.5) / STEPS)
+						rect(e, "fg" .. i, x1, y1 + h * (i - 1) / STEPS, w, h / STEPS + 0.6, c, true, 1, fillT, 0)
+					end
+				else
+					rect(e, "fill", x1, y1, w, h, S.FillColor, true, 1, fillT, 0)
+				end
 			end
+			local boxCol = pick(S.BoxColor)
 			if S.CornerBox then
 				local L = math.max(4, math.min(w, h) * 0.28)
 				local segs = {
@@ -562,11 +668,11 @@ local function createEsp(userOpts, hubOf)
 				end
 				for i = 1, #segs do
 					local s = segs[i]
-					line(e, "c" .. i, Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), S.BoxColor, 1, 2)
+					line(e, "c" .. i, Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), boxCol, 1, 2)
 				end
 			else
 				rect(e, "boxO", x1, y1, w, h, BLACK, false, 3, 1, 1)
-				rect(e, "box", x1, y1, w, h, S.BoxColor, false, 1, 1, 2)
+				rect(e, "box", x1, y1, w, h, boxCol, false, 1, 1, 2)
 			end
 		end
 
@@ -592,7 +698,7 @@ local function createEsp(userOpts, hubOf)
 		-- the line above the box: name, health text (next to the name) and distance (next to the name when Tool is on)
 		local top1 = {}
 		if S.Name then
-			top1[#top1 + 1] = { "name", S.NameType == "Username" and plr.Name or plr.DisplayName, S.NameColor }
+			top1[#top1 + 1] = { "name", S.NameType == "Username" and plr.Name or plr.DisplayName, pick(S.NameColor) }
 		end
 		if S.HealthText and S.HealthTextPos == "Name" then
 			top1[#top1 + 1] = { "hptext", "[" .. math.floor(hp + 0.5) .. "]", S.HealthTextColor }
@@ -615,6 +721,23 @@ local function createEsp(userOpts, hubOf)
 				end
 				x = x + objs[i][2] + 5
 			end
+		end
+
+		-- damage numbers: float up above the name and fade out over one second
+		if e.dmg then
+			local keep, slot = {}, 0
+			for i = 1, #e.dmg do
+				local d = e.dmg[i]
+				local age = now - d.t
+				if age < 1 then
+					keep[#keep + 1] = d
+					if S.DamageNumbers and slot < 6 then
+						slot = slot + 1
+						label(e, "dmg" .. slot, "-" .. math.floor(d.amt + 0.5), cx + d.ox, y1 - 34 - age * 30, S.DamageColor, true, 1 - age)
+					end
+				end
+			end
+			e.dmg = keep
 		end
 
 		-- health text next to the bar: right aligned, at the height of the bar's top
@@ -668,13 +791,76 @@ local function createEsp(userOpts, hubOf)
 		end
 
 		if S.Skeleton then
-			drawSkeleton(e, char, isR15, cam)
+			drawSkeleton(e, char, isR15, cam, pick(S.SkeletonColor))
 		end
+
+		-- tracer, from the chosen origin
 		if S.Tracers then
-			line(e, "tracer", Vector2.new(vp.X * 0.5, vp.Y), Vector2.new(cx, y2), S.TracerColor, 1, 2)
+			local from
+			if S.TracerOrigin == "Top" then
+				from = Vector2.new(vp.X * 0.5, 0)
+			elseif S.TracerOrigin == "Center" then
+				from = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+			elseif S.TracerOrigin == "Mouse" then
+				local m = UIS:GetMouseLocation()
+				from = Vector2.new(m.X, m.Y)
+			else
+				from = Vector2.new(vp.X * 0.5, vp.Y)
+			end
+			line(e, "tracer", from, Vector2.new(cx, y2), pick(S.TracerColor), 1, 2)
 		end
+
+		-- look direction: a line from the head along where the player faces
+		if S.LookLine and head then
+			local sa, za = toScreen(cam, head.Position)
+			local sb, zb = toScreen(cam, head.Position + head.CFrame.LookVector * 8)
+			if za > 0 and zb > 0 then
+				line(e, "lookO", sa, sb, BLACK, 3, 1)
+				line(e, "look", sa, sb, S.LookColor, 1, 2)
+			end
+		end
+
+		-- head dot
+		if S.HeadDot and head then
+			local sh, zh = toScreen(cam, head.Position)
+			if zh > 0 then
+				local scale = h / math.max(topY - botY, 1)
+				local r = math.max(2, head.Size.Y * 0.45 * scale)
+				circle(e, "hdO", sh, r + 1, BLACK, false, 3, 1)
+				circle(e, "hd", sh, r, S.HeadDotColor, true, 1, 2)
+			end
+		end
+
 		if S.ChinaHat and head then
 			drawHat(e, head, cam)
+		end
+
+		-- trails: where the player's feet have been over the last TrailLength seconds, fading with age
+		if S.Trails then
+			local tr = e.trail
+			if tr == nil then
+				tr = {}
+				e.trail = tr
+			end
+			local feet = Vector3.new(rp.X, botY, rp.Z)
+			local last = tr[#tr]
+			if not last or (last.p - feet).Magnitude > 0.3 then
+				tr[#tr + 1] = { p = feet, t = now }
+			end
+			while #tr > 0 and (now - tr[1].t > S.TrailLength or #tr > MAX_TRAIL_POINTS) do
+				table.remove(tr, 1)
+			end
+			for i = 1, #tr do
+				local a = tr[i]
+				local bp = tr[i + 1] and tr[i + 1].p or feet
+				local sa, za = toScreen(cam, a.p)
+				local sb, zb = toScreen(cam, bp)
+				if za > 0 and zb > 0 then
+					line(e, "tr" .. i, sa, sb, S.TrailColor, 2, 1, 1 - (now - a.t) / S.TrailLength)
+				end
+			end
+		else
+			e.trail = nil
 		end
 	end
 
@@ -699,7 +885,7 @@ local function createEsp(userOpts, hubOf)
 			local all = Players:GetPlayers()
 			for i = 1, #all do
 				local plr = all[i]
-				if plr ~= player then
+				if plr ~= player or S.SelfEsp then
 					local e = entry(plr)
 					local ok, err = pcall(drawPlayer, plr, e, cam, vp, origin, now)
 					if not ok and not warned then
@@ -709,9 +895,25 @@ local function createEsp(userOpts, hubOf)
 				end
 			end
 		end
+		-- hit marker: an X in the middle of the screen that fades out in 0.35 s
+		curFade = 1
+		if show and S.HitMarker and hitAt and now - hitAt < 0.35 then
+			local a = 1 - (now - hitAt) / 0.35
+			local mx, my = vp.X * 0.5, vp.Y * 0.5
+			local dirs = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }
+			curFade = a
+			for i = 1, #dirs do
+				local d = dirs[i]
+				local pa, pb = Vector2.new(mx + d[1] * 4, my + d[2] * 4), Vector2.new(mx + d[1] * 10, my + d[2] * 10)
+				line(hitE, "hmO" .. i, pa, pb, BLACK, 3, 1)
+				line(hitE, "hm" .. i, pa, pb, S.HitColor, 1, 2)
+			end
+			curFade = 1
+		end
 		for _, e in pairs(store) do
 			sweep(e)
 		end
+		sweep(hitE)
 	end
 
 	pcall(function()
@@ -867,6 +1069,11 @@ local function createEsp(userOpts, hubOf)
 		for plr in pairs(store) do
 			removeEntry(plr)
 		end
+		for _, d in pairs(hitE.items) do
+			pcall(function()
+				d:Remove()
+			end)
+		end
 		notify()
 	end
 
@@ -901,12 +1108,20 @@ local SECTIONS = {
 	{ title = "esp", rows = {
 		{ id = "esp", title = "ESP", switch = "Enabled", key = true, panel = true,
 			items = { { dropdown = "Mode", label = "mode" } } },
+		{ id = "selfesp", title = "Self ESP", switch = "SelfEsp", note = "[third person]" },
+		{ id = "teamcheck", title = "Team Check", switch = "TeamCheck", note = "[hide teammates]" },
+		{ id = "teamcolor", title = "Team Colors", switch = "TeamColor", note = "[team color]" },
+		{ id = "visible", title = "Visible Check", switch = "VisibleCheck", swatch = "VisibleColor", panel = true,
+			note = "[line of sight]" },
+		{ id = "fade", title = "Distance Fade", switch = "DistanceFade", inline = { sl("FadeDistance", "Max", 10, "%d") } },
 	} },
 	{ title = "box", rows = {
 		{ id = "box", title = "Bounding Box", switch = "Box", swatch = "BoxColor", panel = true },
 		{ id = "corner", title = "Corner Box", switch = "CornerBox", note = "[bounding box]" },
 		{ id = "fill", title = "Fill Box", switch = "Fill", swatch = "FillColor", panel = true, note = "[bounding box]",
 			items = { { color = "FillColor", alpha = "FillTransparency", alphaLabel = "Transparency" } } },
+		{ id = "fillgrad", title = "Gradient Fill", switch = "FillGradient", swatch = "FillColor2", panel = true,
+			note = "[2nd color]" },
 	} },
 	{ title = "health", rows = {
 		{ id = "hbar", title = "Health Bar", switch = "HealthBar", swatch = "HealthBarColor", panel = true },
@@ -924,9 +1139,16 @@ local SECTIONS = {
 		{ id = "tool", title = "Tool", switch = "Tool", swatch = "ToolColor", panel = true },
 		{ id = "rig", title = "Rig Type", switch = "RigType", swatch = "RigColor", panel = true },
 		{ id = "flags", title = "Flags", switch = "Flags", swatch = "FlagsColor", panel = true },
+		{ id = "look", title = "Look Line", switch = "LookLine", swatch = "LookColor", panel = true },
+		{ id = "headdot", title = "Head Dot", switch = "HeadDot", swatch = "HeadDotColor", panel = true },
 	} },
 	{ title = "extras", rows = {
-		{ id = "tracers", title = "Tracers", switch = "Tracers", swatch = "TracerColor", panel = true },
+		{ id = "tracers", title = "Tracers", switch = "Tracers", swatch = "TracerColor", panel = true,
+			items = { { dropdown = "TracerOrigin", label = "origin", width = 100 }, { color = "TracerColor" } } },
+		{ id = "trails", title = "Trails", switch = "Trails", swatch = "TrailColor", panel = true,
+			inline = { sl("TrailLength", "Length", 0.1, "%.1fs") } },
+		{ id = "hitmarker", title = "Hit Marker", switch = "HitMarker", swatch = "HitColor", panel = true, note = "[any damage]" },
+		{ id = "dmgnum", title = "Damage Numbers", switch = "DamageNumbers", swatch = "DamageColor", panel = true },
 		{ id = "arrows", title = "Out of View Arrows", switch = "Arrows", swatch = "ArrowColor", panel = true },
 		{ id = "hat", title = "China Hat", switch = "ChinaHat", swatch = "HatColor", panel = true },
 	} },
@@ -1841,8 +2063,8 @@ function Visual1.build(container, ctx)
 	local pvPlayers = game:GetService("Players")
 	local pvBlack = Color3.new(0, 0, 0)
 	local pvOv = nil
-	local pvPool = { line = {}, rect = {}, text = {} }
-	local pvUsed = { line = 0, rect = 0, text = 0 }
+	local pvPool = { line = {}, rect = {}, text = {}, dot = {} }
+	local pvUsed = { line = 0, rect = 0, text = 0, dot = 0 }
 
 	local function pvNext(kind, make)
 		pvUsed[kind] = pvUsed[kind] + 1
@@ -1855,7 +2077,7 @@ function Visual1.build(container, ctx)
 		return o
 	end
 
-	local function pvLine(a, b, color, thick, z)
+	local function pvLine(a, b, color, thick, z, tr)
 		local f = pvNext("line", function()
 			return mk("Frame", { BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Active = false }, pvOv)
 		end)
@@ -1864,7 +2086,7 @@ function Visual1.build(container, ctx)
 		f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
 		f.Size = UDim2.fromOffset(d.Magnitude + thick - 1, thick)
 		f.Rotation = math.deg(math.atan2(d.Y, d.X))
-		f.BackgroundColor3, f.BackgroundTransparency = color, 0
+		f.BackgroundColor3, f.BackgroundTransparency = color, tr or 0
 	end
 
 	local function pvRect(x, y, w, h, color, transp, z)
@@ -1878,7 +2100,7 @@ function Visual1.build(container, ctx)
 	end
 
 	-- align: "l" (x = left edge), "c" (x = middle), "r" (x = right edge)
-	local function pvText(str, x, y, color, align)
+	local function pvText(str, x, y, color, align, alpha)
 		local t = pvNext("text", function()
 			return mk("TextLabel", {
 				BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 12,
@@ -1886,9 +2108,24 @@ function Visual1.build(container, ctx)
 			}, pvOv)
 		end)
 		t.Text, t.TextColor3 = str, color
+		t.TextTransparency, t.TextStrokeTransparency = 1 - (alpha or 1), 1 - (alpha or 1)
 		t.AnchorPoint = Vector2.new(align == "c" and 0.5 or (align == "r" and 1 or 0), 0)
 		t.TextXAlignment = align == "c" and Enum.TextXAlignment.Center or (align == "r" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left)
 		t.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+	end
+
+	-- a filled round dot with a black outline (the head dot)
+	local function pvDot(x, y, r, color, z)
+		local f = pvNext("dot", function()
+			local d = mk("Frame", { BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Active = false }, pvOv)
+			mk("UICorner", { CornerRadius = UDim.new(1, 0) }, d)
+			mk("UIStroke", { Color = pvBlack, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, d)
+			return d
+		end)
+		f.ZIndex = z
+		f.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+		f.Size = UDim2.fromOffset(math.floor(r * 2 + 0.5), math.floor(r * 2 + 0.5))
+		f.BackgroundColor3, f.BackgroundTransparency = color, 0
 	end
 
 	-- world point -> pixel inside the preview box (nil when it is behind the preview camera)
@@ -1909,7 +2146,7 @@ function Visual1.build(container, ctx)
 		end
 	end
 
-	local function pvDraw(model, cam, W, H)
+	local function pvDraw(model, cam, W, H, at)
 		local hum = model:FindFirstChildOfClass("Humanoid")
 		local root = model:FindFirstChild("HumanoidRootPart")
 		if not hum or not root then
@@ -1935,19 +2172,52 @@ function Visual1.build(container, ctx)
 		local g = function(k)
 			return api:Get(k)
 		end
+		local me = pvPlayers.LocalPlayer
+		local clock = os.clock()
+
+		-- the preview always counts as "visible" (visible color) and uses your own team color
+		local function pc(base)
+			if g("VisibleCheck") then
+				return g("VisibleColor")
+			end
+			if g("TeamColor") and me.Team ~= nil then
+				return me.TeamColor.Color
+			end
+			return base
+		end
 
 		-- your own health / tool / movement, so the numbers are real
-		local lc = pvPlayers.LocalPlayer.Character
+		local lc = me.Character
 		local lh = lc and lc:FindFirstChildOfClass("Humanoid")
 		local lr = lc and lc:FindFirstChild("HumanoidRootPart")
 		local maxHp = (lh and lh.MaxHealth > 0) and lh.MaxHealth or 100
 		local hp = (lh and lh.Health > 0) and lh.Health or maxHp
 		local frac = math.clamp(hp / maxHp, 0, 1)
 
-		-- box / corner box / fill
+		-- trails: a demo trail running away behind the model (the model faces -Z, so behind it is +Z)
+		if g("Trails") then
+			local N = 16
+			local prev = nil
+			for i = 0, N do
+				local p = pvProj(cam, W, H, Vector3.new(rp.X + math.sin(i * 0.5) * 0.7, botY + 0.05, rp.Z + i * 0.9))
+				if p and prev then
+					pvLine(prev, p, g("TrailColor"), 2, 6, (i - 1) / N)
+				end
+				prev = p
+			end
+		end
+
+		-- box / corner box / fill (plain or gradient)
 		if g("Box") then
 			if g("Fill") then
-				pvRect(x1, y1, w, h, g("FillColor"), g("FillTransparency") / 100, 6)
+				if g("FillGradient") then
+					local STEPS = 12
+					for i = 1, STEPS do
+						pvRect(x1, y1 + h * (i - 1) / STEPS, w, h / STEPS + 0.6, lerpColor(g("FillColor"), g("FillColor2"), (i - 0.5) / STEPS), g("FillTransparency") / 100, 6)
+					end
+				else
+					pvRect(x1, y1, w, h, g("FillColor"), g("FillTransparency") / 100, 6)
+				end
 			end
 			local segs
 			if g("CornerBox") then
@@ -1965,7 +2235,7 @@ function Visual1.build(container, ctx)
 			end
 			for i = 1, #segs do
 				local s = segs[i]
-				pvLine(Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), g("BoxColor"), 1, 8)
+				pvLine(Vector2.new(s[1], s[2]), Vector2.new(s[3], s[4]), pc(g("BoxColor")), 1, 8)
 			end
 		end
 
@@ -1991,7 +2261,7 @@ function Visual1.build(container, ctx)
 		local distStr = g("DistanceUnit") == "Meters" and "[8 m]" or "[30 studs]"
 		local items = {}
 		if g("Name") then
-			items[#items + 1] = { g("NameType") == "Username" and pvPlayers.LocalPlayer.Name or pvPlayers.LocalPlayer.DisplayName, g("NameColor") }
+			items[#items + 1] = { g("NameType") == "Username" and me.Name or me.DisplayName, pc(g("NameColor")) }
 		end
 		if g("HealthText") and g("HealthTextPos") == "Name" then
 			items[#items + 1] = { hpStr, g("HealthTextColor") }
@@ -2054,7 +2324,7 @@ function Visual1.build(container, ctx)
 
 		-- skeleton
 		if g("Skeleton") then
-			local color = g("SkeletonColor")
+			local color = pc(g("SkeletonColor"))
 			if isR15 then
 				for i = 1, #R15_BONES do
 					local a, b = model:FindFirstChild(R15_BONES[i][1]), model:FindFirstChild(R15_BONES[i][2])
@@ -2081,9 +2351,40 @@ function Visual1.build(container, ctx)
 			end
 		end
 
-		-- tracer: from the bottom middle of the preview to the feet
+		-- tracer, from the chosen origin (Mouse = where your mouse is, inside the preview)
 		if g("Tracers") then
-			pvLine(Vector2.new(W * 0.5, H), Vector2.new(cx, y2), g("TracerColor"), 1, 8)
+			local from
+			local origin = g("TracerOrigin")
+			if origin == "Top" then
+				from = Vector2.new(W * 0.5, 0)
+			elseif origin == "Center" then
+				from = Vector2.new(W * 0.5, H * 0.5)
+			elseif origin == "Mouse" then
+				local m = UIS:GetMouseLocation() - GuiService:GetGuiInset() - at
+				from = Vector2.new(math.clamp(m.X, 0, W), math.clamp(m.Y, 0, H))
+			else
+				from = Vector2.new(W * 0.5, H)
+			end
+			pvLine(from, Vector2.new(cx, y2), pc(g("TracerColor")), 1, 8)
+		end
+
+		-- look direction
+		if g("LookLine") and head then
+			local sa = pvProj(cam, W, H, head.Position)
+			local sb = pvProj(cam, W, H, head.Position + head.CFrame.LookVector * 8)
+			if sa and sb then
+				pvLine(sa, sb, pvBlack, 3, 7)
+				pvLine(sa, sb, g("LookColor"), 1, 8)
+			end
+		end
+
+		-- head dot
+		if g("HeadDot") and head then
+			local sh = pvProj(cam, W, H, head.Position)
+			if sh then
+				local scale = h / math.max(topY - botY, 1)
+				pvDot(sh.X, sh.Y, math.max(2, head.Size.Y * 0.45 * scale), g("HeadDotColor"), 8)
+			end
 		end
 
 		-- china hat
@@ -2118,6 +2419,23 @@ function Visual1.build(container, ctx)
 			pvLine(b, c, g("ArrowColor"), 2, 8)
 			pvLine(c, tip, g("ArrowColor"), 2, 8)
 		end
+
+		-- demo hit: every 2.4 seconds the preview "takes 25 damage" so the damage number and the hit marker play
+		local t = clock % 2.4
+		if g("DamageNumbers") and t < 1 then
+			pvText("-25", cx, y1 - 34 - t * 30, g("DamageColor"), "c", 1 - t)
+		end
+		if g("HitMarker") and t < 0.35 then
+			local a = t / 0.35 -- 0 = solid .. 1 = gone
+			local mx, my = W * 0.5, H * 0.5
+			local dirs = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }
+			for i = 1, #dirs do
+				local d = dirs[i]
+				local pa, pb = Vector2.new(mx + d[1] * 4, my + d[2] * 4), Vector2.new(mx + d[1] * 10, my + d[2] * 10)
+				pvLine(pa, pb, pvBlack, 3, 9, a)
+				pvLine(pa, pb, g("HitColor"), 1, 10, a)
+			end
+		end
 	end
 
 	local function pvStep()
@@ -2133,10 +2451,10 @@ function Visual1.build(container, ctx)
 			}, vp.Parent)
 		end
 		pvOv = sm.Overlay
-		pvUsed.line, pvUsed.rect, pvUsed.text = 0, 0, 0
+		pvUsed.line, pvUsed.rect, pvUsed.text, pvUsed.dot = 0, 0, 0, 0
 		local model, cam, sz = sm.GetModel and sm.GetModel(), sm.Camera, vp.AbsoluteSize
 		if model and model.Parent and cam and sz.X > 0 and sz.Y > 0 and isShown(vp) then
-			pcall(pvDraw, model, cam, sz.X, sz.Y)
+			pcall(pvDraw, model, cam, sz.X, sz.Y, vp.AbsolutePosition)
 		end
 		for kind, items in pairs(pvPool) do
 			for i = pvUsed[kind] + 1, #items do
