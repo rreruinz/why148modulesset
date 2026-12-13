@@ -19,13 +19,15 @@
 --
 -- TARGETING
 --   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at. "Show FOV" only
---     draws the circle (off by default); the limit itself always applies.
+--     draws the circle (off by default); the limit itself always applies. The little color box at the far right of
+--     that row sets the circle's color: click it for the picker (color square, hue bar, hex, transparency).
 --   * Target By picks WHO is aimed at among the players inside the circle:
 --       Closest to Cursor (default) = the one nearest the crosshair on screen
 --       Distance                    = the one nearest to you in the world
 --       Health                      = the one with the lowest health
 --     It only switches to another player when that one is clearly better than the current target.
---   * Aim Part: Head, Torso or Closest (whichever of the two is nearer the crosshair on screen).
+--   * Aim Part: Head, Torso, Right Arm, Left Arm, Right Leg, Left Leg, Closest (whichever body part is nearest
+--     the crosshair on screen) or Randomized (a random body part, picked again every second or so).
 --   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
 --   * Smoothness X / Y: how soft the aim moves sideways / up-down. A number from 1 to 20 (higher = slower and
 --     softer). Each has its own on / off square; off = no smoothing on that axis (it snaps).
@@ -49,15 +51,15 @@
 local CONFIG = {
 	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
 	TargetBy = "Closest to Cursor", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
-	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = false,
-	SmoothXOn = true, SmoothX = 7, SmoothYOn = true, SmoothY = 7,
-	PredXOn = true, PredX = 10, PredYOn = true, PredY = 10,
+	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = false, FovColor = Color3.fromRGB(255, 255, 255), FovTransparency = 50,
+	SmoothXOn = false, SmoothX = 7, SmoothYOn = false, SmoothY = 7,
+	PredXOn = false, PredX = 10, PredYOn = false, PredY = 10,
 	VisibleCheck = false, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
 	KnockedCheck = false, LeadMs = 40, MaxLeadStuds = 10,
 }
 
 local RANGES = {
-	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 },
+	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 }, FovTransparency = { 0, 100 },
 	SmoothX = { 1, 20 }, SmoothY = { 1, 20 }, PredX = { 1, 20 }, PredY = { 1, 20 },
 	LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
 }
@@ -65,7 +67,7 @@ local RANGES = {
 local ENUMS = {
 	Mode = { "Hold", "Toggle", "Always" },
 	AimMethod = { "Camera", "Mouse" },
-	AimPart = { "Head", "Torso", "Closest" },
+	AimPart = { "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Closest", "Randomized" },
 	TargetBy = { "Closest to Cursor", "Distance", "Health" },
 	CrosshairMode = { "Auto", "Cursor", "Center" },
 }
@@ -375,21 +377,61 @@ local function createAim(userOpts)
 		infoCache[plr] = nil
 	end)
 
+	-- the body parts, by the name shown in the Aim Part list. R15 and R6 characters are both handled: the first
+	-- name that exists on the character is used.
+	local PART_NAMES = {
+		["Head"] = { "Head" },
+		["Torso"] = { "UpperTorso", "Torso", "HumanoidRootPart" },
+		["Right Arm"] = { "RightUpperArm", "Right Arm", "RightLowerArm", "RightHand" },
+		["Left Arm"] = { "LeftUpperArm", "Left Arm", "LeftLowerArm", "LeftHand" },
+		["Right Leg"] = { "RightUpperLeg", "Right Leg", "RightLowerLeg", "RightFoot" },
+		["Left Leg"] = { "LeftUpperLeg", "Left Leg", "LeftLowerLeg", "LeftFoot" },
+	}
+	local BODY_KEYS = { "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg" }
+
+	-- one body part of a character (looked up once, then remembered), or nil
+	local function getPart(info, key)
+		local cache = info.parts
+		if cache == nil then
+			cache = {}
+			info.parts = cache
+		end
+		local p = cache[key]
+		if p ~= nil and p.Parent == info.char then
+			return p
+		end
+		local names = PART_NAMES[key]
+		for i = 1, #names do
+			local found = info.char:FindFirstChild(names[i])
+			if found and found:IsA("BasePart") then
+				cache[key] = found
+				return found
+			end
+		end
+		return nil
+	end
+
 	-- the part to aim at (and where it will be), or nil
 	local function pickPart(cam, info, ref, keep)
-		local head = info.char:FindFirstChild("Head")
-		local torso = info.char:FindFirstChild("UpperTorso") or info.char:FindFirstChild("Torso") or info.root
 		local want = S.AimPart
-		if want == "Head" then
-			return head or torso
-		elseif want == "Torso" then
-			return torso or head
+		if PART_NAMES[want] then
+			return getPart(info, want) or getPart(info, "Torso") or getPart(info, "Head")
 		end
-		-- Closest: whichever of head / torso is nearer the crosshair on screen
+
+		if want == "Randomized" then
+			-- a random body part, picked again every 0.6 - 1.4 seconds (not every frame: that would shake)
+			local stamp = os.clock()
+			if info.rndKey == nil or info.rndUntil == nil or stamp >= info.rndUntil then
+				info.rndKey = BODY_KEYS[math.random(1, #BODY_KEYS)]
+				info.rndUntil = stamp + 0.6 + math.random() * 0.8
+			end
+			return getPart(info, info.rndKey) or getPart(info, "Torso") or getPart(info, "Head")
+		end
+
+		-- Closest: whichever body part is nearest the crosshair on screen
 		local best, bestOff = nil, nil
-		local options = { head, torso }
-		for i = 1, 2 do
-			local p = options[i]
+		for i = 1, #BODY_KEYS do
+			local p = getPart(info, BODY_KEYS[i])
 			if p then
 				local v = cam:WorldToViewportPoint(p.Position)
 				local off = (Vector2.new(v.X, v.Y) - ref).Magnitude
@@ -398,8 +440,8 @@ local function createAim(userOpts)
 				end
 			end
 		end
-		-- keep the part aimed at last frame unless the other one is clearly closer (no flipping)
-		if keep and best and keep ~= best and (keep == head or keep == torso) then
+		-- keep the part aimed at last frame unless another one is clearly closer (no flipping)
+		if keep and best and keep ~= best and keep.Parent == info.char then
 			local kv = cam:WorldToViewportPoint(keep.Position)
 			if (Vector2.new(kv.X, kv.Y) - ref).Magnitude <= bestOff + 12 then
 				return keep
@@ -618,6 +660,13 @@ local function createAim(userOpts)
 			setArmed(false)
 			return true
 		end
+		if name == "FovColor" then
+			if typeof(value) ~= "Color3" then
+				return false
+			end
+			S.FovColor = value
+			return true
+		end
 		if ENUMS[name] then
 			for _, opt in ipairs(ENUMS[name]) do
 				if opt == value then
@@ -748,13 +797,13 @@ local SECTIONS = {
 		{ id = "sticky", title = "Sticky Target", switch = "Sticky" },
 	} },
 	{ title = "options", rows = {
-		{ id = "method", title = "Aim Method", dropdown = "AimMethod", dropW = 115 },
-		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 115 },
+		{ id = "method", title = "Aim Method", dropdown = "AimMethod", dropW = 135 },
+		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 135 },
 		{ id = "targetby", title = "Target By", dropdown = "TargetBy", dropW = 135 },
-		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 115 },
+		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 135 },
 	} },
 	{ title = "fov", rows = {
-		{ id = "fov", title = "Show FOV", switch = "ShowFov",
+		{ id = "fov", title = "Show FOV", switch = "ShowFov", swatch = "FovColor", panel = "fovcolor",
 			inline = { sl("FovPx", "Radius", 5, "%d px") } },
 	} },
 	{ title = "checks", rows = {
@@ -796,6 +845,7 @@ function Aim.build(container, ctx)
 	local dragSlider = nil   -- set while a slider is being dragged
 	local panel, drop = nil, nil   -- the open pop-out and the open drop-down list: { outer, inner, anchor, w, id }
 	local showInList = {}    -- [row id] = bool, visual only for now
+	local swatches = {}      -- [color setting] = the little color box on its row
 
 	-- a second copy from an older run is stopped first
 	local okEnv, env = pcall(getgenv)
@@ -913,7 +963,8 @@ function Aim.build(container, ctx)
 		local r = api:Get("FovPx")
 		fov.Size = UDim2.fromOffset(r * 2, r * 2)
 		fov.Position = UDim2.fromOffset(ref.X, ref.Y)
-		fovLine.Color = api:GetTarget() and T.TEXT_ACTIVE or (api:IsArmed() and T.TEXT_HOVER or T.OUTLINE)
+		fovLine.Color = api:Get("FovColor")
+		fovLine.Transparency = api:Get("FovTransparency") / 100
 		fov.Visible = true
 	end)
 
@@ -1036,7 +1087,8 @@ function Aim.build(container, ctx)
 
 	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
 		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			dragSlider(input.Position.X)
+			local pt = pressPoint(input)
+			dragSlider(pt.X, pt.Y)
 		end
 	end)
 	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
@@ -1309,11 +1361,159 @@ function Aim.build(container, ctx)
 		makeDropdownBox(row, "Mode", 100)
 	end
 
+	-- the little color boxes on the rows repaint when their color changes
+	local function refreshSwatches()
+		for key, sw in pairs(swatches) do
+			sw.BackgroundColor3 = api:Get(key)
+		end
+	end
+
+	local function hexOf(c)
+		return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+	end
+
+	-- "#RRGGBB", "RRGGBB" or "#RGB" -> Color3, nil when it is not a color
+	local function parseHex(str)
+		local h = string.match(str, "^%s*#?(%x+)%s*$")
+		if not h then
+			return nil
+		end
+		if #h == 3 then
+			h = string.sub(h, 1, 1) .. string.sub(h, 1, 1) .. string.sub(h, 2, 2) .. string.sub(h, 2, 2)
+				.. string.sub(h, 3, 3) .. string.sub(h, 3, 3)
+		end
+		if #h ~= 6 then
+			return nil
+		end
+		return Color3.fromRGB(tonumber(string.sub(h, 1, 2), 16), tonumber(string.sub(h, 3, 4), 16), tonumber(string.sub(h, 5, 6), 16))
+	end
+
+	-- A color picker: a saturation / brightness square with a hue bar down its right side, a hex box, and a
+	-- transparency slider under the hex. colorKey = the Color3 setting, alphaKey = its transparency setting
+	-- (0 = solid, 100 = invisible). Drag in the square / on the bar, or type a hex.
+	local function addColorPicker(parent, order, colorKey, alphaKey)
+		local SQ_H, BAR_W = 96, 14
+		local h, s, v = api:Get(colorKey):ToHSV()
+
+		local holder = mk("Frame", {
+			LayoutOrder = order, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+		}, parent)
+		mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, holder)
+
+		local area = mk("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, SQ_H), BackgroundTransparency = 1 }, holder)
+
+		-- saturation (left to right) and brightness (top to bottom) of the current hue
+		local sv = mk("Frame", { Size = UDim2.new(1, -(BAR_W + 6), 1, 0), BackgroundColor3 = Color3.fromHSV(h, 1, 1), BorderSizePixel = 0 }, area)
+		stroke(sv, T.OUTLINE)
+		local white = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, sv)
+		mk("UIGradient", { Transparency = NumberSequence.new(0, 1) }, white)
+		local black = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0 }, sv)
+		mk("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }, black)
+		local svMark = mk("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
+		}, sv)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, svMark)
+		mk("UIStroke", { Color = WHITE, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, svMark)
+		local svHit = mk("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, sv)
+
+		-- the hue bar
+		local hue = mk("Frame", {
+			AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, BAR_W, 1, 0),
+			BackgroundColor3 = WHITE, BorderSizePixel = 0,
+		}, area)
+		stroke(hue, T.OUTLINE)
+		local stops = {}
+		for i = 0, 6 do
+			stops[#stops + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i == 6 and 0 or i / 6, 1, 1))
+		end
+		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(stops) }, hue)
+		local hueMark = mk("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(1, 4, 0, 3), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 3,
+		}, hue)
+		mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, hueMark)
+		local hueHit = mk("TextButton", { Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 5 }, hue)
+
+		-- the hex box
+		local hexRow = mk("Frame", { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, holder)
+		local hexBack = mk("Frame", { Size = UDim2.new(1, -34, 1, 0), BackgroundColor3 = T.FACE_BOTTOM, BorderSizePixel = 0 }, hexRow)
+		stroke(hexBack, Color3.fromRGB(33, 33, 39))
+		local hexBox = mk("TextBox", {
+			Text = "", PlaceholderText = "#RRGGBB", ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(7, 0), Size = UDim2.new(1, -10, 1, 0), Font = Enum.Font.Gotham, TextSize = 12,
+			TextColor3 = T.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Left,
+		}, hexBack)
+		text(hexRow, "hex", UDim2.new(1, -30, 0, 0), UDim2.fromOffset(30, 20), Enum.Font.Gotham, 12, T.TEXT_IDLE, Enum.TextXAlignment.Right)
+
+		-- moves the markers and colors the square to match h, s, v
+		local function place()
+			sv.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+			svMark.Position = UDim2.fromScale(s, 1 - v)
+			hueMark.Position = UDim2.fromScale(0.5, h)
+			if not hexBox:IsFocused() then
+				hexBox.Text = hexOf(Color3.fromHSV(h, s, v))
+			end
+		end
+		local function apply()
+			place()
+			api:Set(colorKey, Color3.fromHSV(h, s, v))
+			refreshSwatches()
+		end
+
+		local function setSV(px, py)
+			local a, sz = sv.AbsolutePosition, sv.AbsoluteSize
+			if sz.X <= 0 or sz.Y <= 0 then
+				return
+			end
+			s = math.clamp((px - a.X) / sz.X, 0, 1)
+			v = 1 - math.clamp((py - a.Y) / sz.Y, 0, 1)
+			apply()
+		end
+		local function setHue(_, py)
+			local a, sz = hue.AbsolutePosition, hue.AbsoluteSize
+			if sz.Y <= 0 then
+				return
+			end
+			h = math.clamp((py - a.Y) / sz.Y, 0, 1)
+			apply()
+		end
+		local function startDrag(fn)
+			return function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					dragSlider = fn
+					local pt = pressPoint(input)
+					fn(pt.X, pt.Y)
+				end
+			end
+		end
+		svHit.InputBegan:Connect(startDrag(setSV))
+		hueHit.InputBegan:Connect(startDrag(setHue))
+
+		hexBox.Focused:Connect(function()
+			hexBox.TextColor3 = T.TEXT_ACTIVE
+		end)
+		hexBox.FocusLost:Connect(function()
+			hexBox.TextColor3 = T.TEXT_HOVER
+			local c = parseHex(hexBox.Text)
+			if c then
+				h, s, v = c:ToHSV()
+				apply()
+			end
+			hexBox.Text = hexOf(Color3.fromHSV(h, s, v))
+		end)
+
+		-- transparency, under the hex
+		addInlineSlider(holder, 3, sl(alphaKey, "Transparency", 1, "%d"), nameWidth("Transparency"))
+
+		place()
+	end
+
 	-- builds the content of one row's pop-out
 	local function fillPanel(inner, row)
 		if row.panel == "main" then
 			addShowInList(inner, 1, row.id)
 			addModeDropdown(inner, 2)
+		elseif row.panel == "fovcolor" then
+			addColorPicker(inner, 1, "FovColor", "FovTransparency")
 		end
 	end
 
@@ -1475,6 +1675,25 @@ function Aim.build(container, ctx)
 					tw(nameLbl, FAST, { TextColor3 = v and T.TEXT_ACTIVE or T.TEXT_IDLE })
 				end)
 			box.MouseButton2Click:Connect(openThis)
+		end
+
+		if row.swatch then
+			-- the current color, in a box a little wider than the squares; click it for the color picker pop-out
+			local sw = mk("TextButton", {
+				Name = "Swatch", Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(18, 12), BackgroundColor3 = api:Get(row.swatch),
+				BorderSizePixel = 0, ZIndex = 2,
+			}, r)
+			local swLine = stroke(sw)
+			sw.MouseEnter:Connect(function()
+				tw(swLine, FAST, { Color = T.OUTLINE })
+			end)
+			sw.MouseLeave:Connect(function()
+				tw(swLine, FAST, { Color = T.INNER_LINE })
+			end)
+			sw.Activated:Connect(openThis)
+			swatches[row.swatch] = sw
+			anchor = sw
 		end
 
 		if row.key then
