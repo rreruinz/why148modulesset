@@ -21,7 +21,9 @@
 --   * Target: always the player closest to the crosshair inside the FOV circle (it only switches when another is clearly closer).
 --   * Aim Part: Head, Torso or Closest (whichever of the two is nearer the crosshair on screen).
 --   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
---   * Smoothing: 0 = snap, higher = slower and softer. Auto Lead / Lead predicts where a moving target will be.
+--   * Smoothness X / Y: how soft the aim moves sideways / up-down (0 = snap, higher = slower and softer).
+--   * Auto Lead / Lead predicts where a moving target will be; Prediction X / Y scale that lead sideways / up-down
+--     (100 = full lead, 0 = none on that axis, 200 = double).
 --   * Checks: Visible (wall check), Team, Forcefield, Knocked (zee hood only), Health (minimum %), Distance min/max.
 --
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
@@ -39,14 +41,14 @@
 local CONFIG = {
 	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
 	CrosshairMode = "Auto", RequireTool = false, Sticky = false,
-	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = true, Smoothness = 30,
+	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = true, SmoothX = 30, SmoothY = 30, PredX = 100, PredY = 100,
 	VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
 	KnockedCheck = false, AutoLead = false, LeadMs = 40, MaxLeadStuds = 10,
 }
 
 local RANGES = {
 	MinDist = { 0, 5000 }, MaxDist = { 0, 5000 }, MinHealth = { 0, 100 }, FovPx = { 10, 800 },
-	Smoothness = { 0, 99 }, LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
+	SmoothX = { 0, 99 }, SmoothY = { 0, 99 }, PredX = { 0, 200 }, PredY = { 0, 200 }, LeadMs = { 0, 500 }, MaxLeadStuds = { 0, 60 },
 }
 
 local ENUMS = {
@@ -326,7 +328,7 @@ local function createAim(userOpts)
 		return ms / 1000
 	end
 
-	local function leadVector(info, lead)
+	local function leadVector(info, lead, cam)
 		-- smoothed velocity: the raw one is noisy and made the aim point shake
 		local stamp = os.clock()
 		if info.sv == nil or stamp - info.svAt > 0.25 then
@@ -340,6 +342,9 @@ local function createAim(userOpts)
 			return Vector3.new(0, 0, 0)
 		end
 		local a = vel * lead
+		-- prediction per axis: X = sideways on screen, Y = up / down on screen (100 = full lead)
+		local right, up = cam.CFrame.RightVector, cam.CFrame.UpVector
+		a = a + right * (a:Dot(right) * (S.PredX / 100 - 1)) + up * (a:Dot(up) * (S.PredY / 100 - 1))
 		if a.Magnitude > S.MaxLeadStuds then
 			a = a.Unit * S.MaxLeadStuds
 		end
@@ -414,7 +419,7 @@ local function createAim(userOpts)
 		if not part then
 			return nil
 		end
-		local point = part.Position + leadVector(info, lead)
+		local point = part.Position + leadVector(info, lead, cam)
 		local v = cam:WorldToViewportPoint(point)
 		if v.Z <= 0 then
 			return nil
@@ -717,8 +722,8 @@ local SECTIONS = {
 		{ id = "aim", title = "Aim Assist", switch = "Enabled", key = true, panel = "main" },
 		{ id = "tool", title = "Require Tool", switch = "RequireTool" },
 		{ id = "sticky", title = "Sticky Target", switch = "Sticky" },
-		{ id = "smooth", title = "Smoothing",
-			inline = { sl("Smoothness", "Smooth", 1, "%d%%") } },
+		
+			
 		{ id = "lead", title = "Auto Lead", switch = "AutoLead",
 			inline = { sl("LeadMs", "Lead", 5, "%d ms") } },
 	} },
@@ -740,6 +745,10 @@ local SECTIONS = {
 			inline = { sl("MinHealth", "Min Health", 1, "%d") } },
 	} },
 	{ title = "tuning", rows = {
+		{ id = "predx", title = "Prediction X-Axis", inline = { sl("PredX", "Amount", 5, "%d%%") } },
+		{ id = "predy", title = "Prediction Y-Axis", inline = { sl("PredY", "Amount", 5, "%d%%") } },
+		{ id = "smoothx", title = "Smoothness X-Axis", inline = { sl("SmoothX", "Amount", 1, "%d%%") } },
+		{ id = "smoothy", title = "Smoothness Y-Axis", inline = { sl("SmoothY", "Amount", 1, "%d%%") } },
 		{ id = "dist", title = "Distance",
 			inline = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
 	} },
