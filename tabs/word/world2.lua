@@ -465,6 +465,43 @@ function World2.build(container, ctx)
 		end
 	end)
 
+	-- config save / load (main/configsave.lua): restore the saved state, and let the hub read the current one
+	local hubRef = ctx.Hub or (ctx.Parent and ctx.Parent.Hub)
+	local CFG_ID = "world2"
+	local function cfgGet()
+		local out = {}
+		for id, f in pairs(F) do
+			local vv = {}
+			for k, val in pairs(f.v) do
+				vv[k] = val
+			end
+			out[id] = { enabled = f.enabled, v = vv }
+		end
+		return out
+	end
+	if hubRef and type(hubRef.GetPending) == "function" then
+		local init = hubRef.GetPending(CFG_ID)
+		if type(init) == "table" then
+			for id, st in pairs(init) do
+				local f = F[id]
+				if f and type(st) == "table" and type(st.v) == "table" then
+					for k, val in pairs(st.v) do
+						if f.v[k] ~= nil and typeof(val) == typeof(f.v[k]) then
+							f.v[k] = val
+						end
+					end
+				end
+			end
+			for id, st in pairs(init) do -- switch on after the values are in
+				local f = F[id]
+				if f and type(st) == "table" and st.enabled == true then
+					setEnabled(f, true)
+				end
+			end
+		end
+		hubRef.Register(CFG_ID, cfgGet)
+	end
+
 	---------------------------------------------------------------------
 	-- UI
 	---------------------------------------------------------------------
@@ -492,16 +529,21 @@ function World2.build(container, ctx)
 
 	-- the little gradient square: lit = on
 	local function makeSquare(parent, props, onChange)
+		local startOn = props.Initial and true or false
+		props.Initial = nil
 		props.AutoButtonColor, props.Text, props.Size = false, "", UDim2.fromOffset(12, 12)
 		props.BackgroundColor3, props.BorderSizePixel = C.FACE_BOTTOM, 0
 		local box = mk("TextButton", props, parent)
 		local line = stroke(box)
 		local fill = mk("Frame", {
-			Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = startOn and 0 or 1, BorderSizePixel = 0,
 			ZIndex = (props.ZIndex or 1) + 1,
 		}, box)
 		mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.TEXT_ACTIVE, C.TEXT_IDLE) }, fill)
-		local on = false
+		if startOn then
+			line.Color = C.OUTLINE
+		end
+		local on = startOn
 		local function paint()
 			tw(fill, FAST, { BackgroundTransparency = on and 0 or 1 })
 			tw(line, FAST, { Color = on and C.OUTLINE or C.INNER_LINE })
@@ -773,10 +815,10 @@ function World2.build(container, ctx)
 		local d = f.def
 		local r = mk("Frame", { Name = d.id, LayoutOrder = ord, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1 }, parent)
 		local hit = mk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.fromScale(1, 1) }, r)
-		local nameLbl = text(r, d.title, UDim2.fromOffset(20, 0), UDim2.new(1, -50, 1, 0), Enum.Font.Gotham, 12, C.TEXT_IDLE)
+		local nameLbl = text(r, d.title, UDim2.fromOffset(20, 0), UDim2.new(1, -50, 1, 0), Enum.Font.Gotham, 12, f.enabled and C.TEXT_ACTIVE or C.TEXT_IDLE)
 		nameLbl.ZIndex = 2
 
-		makeSquare(r, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), ZIndex = 2 }, function(v)
+		makeSquare(r, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), ZIndex = 2, Initial = f.enabled }, function(v)
 			setEnabled(f, v)
 			tw(nameLbl, FAST, { TextColor3 = v and C.TEXT_ACTIVE or C.TEXT_IDLE })
 		end)
@@ -928,6 +970,9 @@ function World2.build(container, ctx)
 	local function unload()
 		if not running then
 			return
+		end
+		if hubRef and type(hubRef.Unregister) == "function" then
+			hubRef.Unregister(CFG_ID, cfgGet)
 		end
 		running = false
 		for i = 1, #order do
