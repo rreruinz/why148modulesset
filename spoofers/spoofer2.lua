@@ -1,8 +1,8 @@
 -- spoofer2.lua  (Y1 Misc > Extras > Quality Of Life: the Ping Spoofer)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- This is the old pingspoofer.lua with the look of the Extras page: a name + switch on top and one inset box under it
--- with the Ping / Jitter / Speed sliders and the live readouts. No pop-up, no three dots.
+-- This is the old pingspoofer.lua with the look of the Extras page: a gradient square + name, the description under it,
+-- then the Ping / Jitter / Speed inline sliders and the live readouts. No box, no pop-up, no three dots.
 --
 -- ONE METHOD: value override. Every place the ping is READ or DRAWN gets your number instead of the real one:
 --   1) Performance Stats overlay (Esc > Settings): every Ping number in CoreGui is rewritten (text, graph, dot).
@@ -650,16 +650,32 @@ function Spoofer.build(parent, T, H, ctx)
 		prefillHistory(math.max(1, shown))
 	end
 
-	-- layout (same numbers as the Main page of misc1.lua / extra2.lua)
-	local HEADER_H = 28
-	local BOX_PAD = 10
-	local BOX_GAP = 9
-	local ROW_H = 28
-	local SLIDER_H = 38
-	local FAST = T.FAST
-	local SMOOTH = T.SMOOTH
+	-- look: the same rows as the rest of the Extras page. A gradient square + name on top, the description right
+	-- under the name, then inline sliders (name |bar| - value +). No header, no inset box, no rounded corners.
+	local TextService = game:GetService("TextService")
+	local WHITE = Color3.fromRGB(255, 255, 255)
+	local C = {
+		TEXT_IDLE = T.TEXT_IDLE or Color3.fromRGB(120, 120, 128),
+		TEXT_HOVER = T.TEXT_HOVER or Color3.fromRGB(190, 190, 198),
+		TEXT_ACTIVE = T.TEXT_ACTIVE or Color3.fromRGB(255, 255, 255),
+		FACE_BOTTOM = T.FACE_BOTTOM or Color3.fromRGB(18, 18, 22),
+		OUTLINE = T.OUTLINE or Color3.fromRGB(70, 70, 80),
+		INNER_LINE = T.INNER_LINE or Color3.fromRGB(40, 40, 46),
+	}
+	local ROW_H = 20
+	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-	-- one section: name + switch on top, one inset box (the settings) under it
+	local function tw(obj, props)
+		TweenService:Create(obj, FAST, props):Play()
+	end
+
+	local function textWidth(str)
+		local ok, size = pcall(function()
+			return TextService:GetTextSize(str, 12, Enum.Font.Gotham, Vector2.new(1000, 100))
+		end)
+		return math.ceil(ok and size.X or (#str * 7))
+	end
+
 	local holder = new("Frame", {
 		Name = "SpooferHolder",
 		Size = UDim2.new(1, 0, 0, 0),
@@ -669,92 +685,75 @@ function Spoofer.build(parent, T, H, ctx)
 	}, parent)
 	new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		HorizontalAlignment = Enum.HorizontalAlignment.Left,
 		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 12),
+		Padding = UDim.new(0, 6),
 	}, holder)
+	local box = holder
 
-	local head = new("Frame", {
-		Name = "Header",
-		LayoutOrder = 1,
-		Size = UDim2.new(1, 0, 0, HEADER_H),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, holder)
-	label(head, TITLE, UDim2.fromOffset(2, 0), UDim2.new(1, -56, 1, 0),
-		Enum.Font.GothamBold, 14, T.TEXT_COLOR)
-
-	local function makeSwitch(row, onChange)
-		local on = false
-		local track = new("TextButton", {
-			AutoButtonColor = false,
-			Text = "",
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(38, 20),
-			BackgroundColor3 = T.CLUSTER_BG,
-			BorderSizePixel = 0,
-		}, row)
-		corner(track, 100)
-		stroke(track, T.BORDER, 1, 0)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 3, 0.5, 0),
-			Size = UDim2.fromOffset(14, 14),
-			BackgroundColor3 = T.DIM_TEXT,
-			BorderSizePixel = 0,
-		}, track)
-		corner(knob, 100)
-		track.Activated:Connect(function()
-			on = not on
-			local pos = UDim2.new(0, 3, 0.5, 0)
-			local tc = T.CLUSTER_BG
-			local kc = T.DIM_TEXT
-			if on then
-				pos = UDim2.new(0, 21, 0.5, 0)
-				tc = T.JOIN_BG
-				kc = T.BLACK
-			end
-			TweenService:Create(knob, SMOOTH, { Position = pos }):Play()
-			TweenService:Create(knob, FAST, { BackgroundColor3 = kc }):Play()
-			TweenService:Create(track, FAST, { BackgroundColor3 = tc }):Play()
-			onChange(on)
-		end)
-	end
-
-	local box = new("Frame", {
-		Name = "Settings",
-		LayoutOrder = 2,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = T.WELL,
-		BorderSizePixel = 0,
-	}, holder)
-	corner(box, 6)
-	stroke(box, T.BORDER, 1, 0)
-	new("UIPadding", {
-		PaddingLeft = UDim.new(0, BOX_PAD),
-		PaddingRight = UDim.new(0, BOX_PAD),
-		PaddingTop = UDim.new(0, BOX_PAD),
-		PaddingBottom = UDim.new(0, BOX_PAD),
-	}, box)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Vertical,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, BOX_GAP),
-	}, box)
-	local boxN = 0
+	local orderN = 0
 	local function nextOrder()
-		boxN = boxN + 1
-		return boxN
+		orderN = orderN + 1
+		return orderN
 	end
 
-	-- a wrapped line of small text
-	local function makeNote(text, color)
-		local n = label(box, text, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 0),
-			Enum.Font.Gotham, 11, color or T.DIM_TEXT)
-		n.LayoutOrder = nextOrder()
+	-- the row: gradient square + name
+	local function makeToggleRow(title, onChange)
+		local row = new("Frame", {
+			Name = "Row", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, holder)
+		local hit = new("TextButton", {
+			Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+		}, row)
+		local nameLbl = label(row, title, UDim2.fromOffset(20, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, C.TEXT_IDLE)
+		nameLbl.ZIndex = 2
+
+		local sq = new("TextButton", {
+			AutoButtonColor = false, Text = "", Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = C.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 2,
+		}, row)
+		local ln = new("UIStroke", { Color = C.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, sq)
+		local fl = new("Frame", {
+			Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
+		}, sq)
+		new("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.TEXT_ACTIVE, C.TEXT_IDLE) }, fl)
+
+		local isOn = false
+		local function paint()
+			tw(fl, { BackgroundTransparency = isOn and 0 or 1 })
+			tw(ln, { Color = isOn and C.OUTLINE or C.INNER_LINE })
+		end
+		sq.MouseEnter:Connect(function()
+			if not isOn then
+				tw(ln, { Color = C.OUTLINE })
+			end
+		end)
+		sq.MouseLeave:Connect(paint)
+		sq.Activated:Connect(function()
+			isOn = not isOn
+			paint()
+			tw(nameLbl, { TextColor3 = isOn and C.TEXT_ACTIVE or C.TEXT_IDLE })
+			onChange(isOn)
+		end)
+		hit.MouseEnter:Connect(function()
+			if not isOn then
+				tw(nameLbl, { TextColor3 = C.TEXT_HOVER })
+			end
+		end)
+		hit.MouseLeave:Connect(function()
+			tw(nameLbl, { TextColor3 = isOn and C.TEXT_ACTIVE or C.TEXT_IDLE })
+		end)
+		return row
+	end
+
+	-- a wrapped line of small text. indent = how far it is pushed in (20 = lined up with the name)
+	local function makeNote(text, indent, color)
+		local wrap = new("Frame", {
+			LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, holder)
+		new("UIPadding", { PaddingLeft = UDim.new(0, indent or 0) }, wrap)
+		local n = label(wrap, text, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 0), Enum.Font.Gotham, 11, color or C.TEXT_IDLE)
 		n.TextWrapped = true
 		n.TextTruncate = Enum.TextTruncate.None
 		n.TextYAlignment = Enum.TextYAlignment.Top
@@ -762,91 +761,134 @@ function Spoofer.build(parent, T, H, ctx)
 		return n
 	end
 
-	-- slider (same look as the other pages): name left, value right, red bar with a white handle
-	local dragObj = nil
+	-- inline slider:  name |bar| - value +   Drag the bar, click - / + (hold to repeat) or click the number and type.
+	-- When the row is too narrow for the bar next to the name, the bar drops to its own line.
+	local sliderLabelW = math.max(textWidth("Ping"), textWidth("Jitter"), textWidth("Speed"))
+	local dragSlider = nil
 	local function makeSlider(name, minV, maxV, stepV, fmt, get, set)
 		local row = new("Frame", {
-			Name = name .. "Slider",
-			LayoutOrder = nextOrder(),
-			Size = UDim2.new(1, 0, 0, SLIDER_H),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-		}, box)
-		label(row, name, UDim2.fromOffset(0, 0), UDim2.new(0.6, 0, 0, 18), Enum.Font.GothamMedium, 12, T.TEXT_COLOR)
-		local valLbl = label(row, "", UDim2.new(0.6, 0, 0, 0), UDim2.new(0.4, 0, 0, 18),
-			Enum.Font.GothamMedium, 12, T.DIM_TEXT, Enum.TextXAlignment.Right)
-		local track = new("Frame", {
-			Position = UDim2.fromOffset(3, 27),
-			Size = UDim2.new(1, -6, 0, 6),
-			BackgroundColor3 = T.BORDER,
-			BorderSizePixel = 0,
+			Name = name .. "Slider", LayoutOrder = nextOrder(), Size = UDim2.new(1, 0, 0, ROW_H),
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+		}, holder)
+		label(row, name, UDim2.fromOffset(0, 0), UDim2.fromOffset(sliderLabelW + 4, ROW_H), Enum.Font.Gotham, 12, C.TEXT_IDLE)
+		local valBox = new("TextBox", {
+			Text = "", ClearTextOnFocus = false, BackgroundTransparency = 1, BorderSizePixel = 0,
+			Position = UDim2.new(1, -56, 0, 0), Size = UDim2.fromOffset(44, ROW_H), Font = Enum.Font.Gotham, TextSize = 12,
+			TextColor3 = C.TEXT_HOVER, TextXAlignment = Enum.TextXAlignment.Center,
 		}, row)
-		corner(track, 3)
-		local fill = new("Frame", {
-			Size = UDim2.new(0, 0, 1, 0),
-			BackgroundColor3 = T.ACCENT,
-			BorderSizePixel = 0,
-		}, track)
-		corner(fill, 3)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0, 0, 0.5, 0),
-			Size = UDim2.fromOffset(6, 14),
-			BackgroundColor3 = T.ICON_HOVER,
-			BorderSizePixel = 0,
-			ZIndex = 2,
-		}, track)
-		corner(knob, 2)
+		local track = new("Frame", { BackgroundColor3 = C.FACE_BOTTOM, BorderSizePixel = 0 }, row)
+		new("UIStroke", { Color = C.OUTLINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, track)
+		local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
+		new("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.TEXT_ACTIVE, C.TEXT_IDLE) }, fill)
 		local hit = new("TextButton", {
-			AutoButtonColor = false,
-			Text = "",
-			Position = UDim2.fromOffset(0, 18),
-			Size = UDim2.new(1, 0, 0, 20),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-			ZIndex = 3,
-		}, row)
-		local function refresh()
-			local v = get()
-			local f = math.clamp((v - minV) / (maxV - minV), 0, 1)
-			fill.Size = UDim2.new(f, 0, 1, 0)
-			knob.Position = UDim2.new(f, 0, 0.5, 0)
-			valLbl.Text = string.format(fmt, v)
+			Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, -5), Size = UDim2.new(1, 0, 0, 18),
+		}, track)
+
+		local function shownText()
+			return string.format(fmt, get())
 		end
-		local obj = {}
-		function obj.drag(input)
-			local w = track.AbsoluteSize.X
-			if w <= 0 then
-				return
+		local function refresh()
+			fill.Size = UDim2.new(math.clamp((get() - minV) / (maxV - minV), 0, 1), 0, 1, 0)
+			if not valBox:IsFocused() then
+				valBox.Text = shownText()
 			end
-			local f = math.clamp((input.Position.X - track.AbsolutePosition.X) / w, 0, 1)
-			local v = minV + math.floor(f * (maxV - minV) / stepV + 0.5) * stepV
+		end
+		local function setValue(v)
+			v = minV + math.floor((v - minV) / stepV + 0.5) * stepV
 			set(math.clamp(v, minV, maxV))
 			refresh()
 		end
+		valBox.Focused:Connect(function()
+			valBox.Text = string.format("%g", get())
+			valBox.TextColor3 = C.TEXT_ACTIVE
+		end)
+		valBox.FocusLost:Connect(function()
+			local n = tonumber(string.match(valBox.Text, "-?%d+%.?%d*"))
+			valBox.TextColor3 = C.TEXT_HOVER
+			if n then
+				setValue(n) -- clamped between min and max
+			end
+			valBox.Text = shownText()
+			refresh()
+		end)
+		local function setFromX(px)
+			local w = track.AbsoluteSize.X
+			if w > 0 then
+				setValue(minV + math.clamp((px - track.AbsolutePosition.X) / w, 0, 1) * (maxV - minV))
+			end
+		end
 		hit.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				dragObj = obj
-				obj.drag(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragSlider = setFromX
+				setFromX(input.Position.X)
 			end
 		end)
+
+		local function stepButton(str, x, dir)
+			local b = new("TextButton", {
+				Text = str, AutoButtonColor = false, BackgroundTransparency = 1, Position = UDim2.new(1, x, 0, 0),
+				Size = UDim2.fromOffset(12, ROW_H), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.TEXT_IDLE,
+			}, row)
+			local token = 0
+			b.MouseEnter:Connect(function()
+				b.TextColor3 = C.TEXT_HOVER
+			end)
+			b.MouseLeave:Connect(function()
+				token = token + 1
+				b.TextColor3 = C.TEXT_IDLE
+			end)
+			b.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+					local mine = token
+					setValue(get() + dir * stepV)
+					task.spawn(function()
+						task.wait(0.35)
+						while running and token == mine do
+							setValue(get() + dir * stepV)
+							task.wait(0.05)
+						end
+					end)
+				end
+			end)
+			b.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					token = token + 1
+				end
+			end)
+		end
+		stepButton("-", -68, -1)
+		stepButton("+", -12, 1)
+
+		local function layout()
+			if row.AbsoluteSize.X < 200 then
+				row.Size = UDim2.new(1, 0, 0, 34)
+				track.Position = UDim2.new(0, 0, 0, 23)
+				track.Size = UDim2.new(1, 0, 0, 8)
+			else
+				row.Size = UDim2.new(1, 0, 0, ROW_H)
+				track.Position = UDim2.new(0, sliderLabelW + 8, 0, 6)
+				track.Size = UDim2.new(1, -(sliderLabelW + 8 + 76), 0, 8)
+			end
+		end
+		row:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+		layout()
 		refresh()
 	end
 	conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
-		if dragObj and (input.UserInputType == Enum.UserInputType.MouseMovement
+		if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement
 			or input.UserInputType == Enum.UserInputType.Touch) then
-			dragObj.drag(input)
+			dragSlider(input.Position.X)
 		end
 	end)
 	conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
-			dragObj = nil
+			dragSlider = nil
 		end
 	end)
 
-	makeSwitch(head, function(on)
+	makeToggleRow(TITLE, function(on)
 		S.on = on
 		shared.on = on
 		if on then
@@ -857,20 +899,14 @@ function Spoofer.build(parent, T, H, ctx)
 			clearLabels()
 		end
 	end)
+	makeNote("Changes the ping this client reports (the Performance Stats overlay and scripts). Your real connection is not touched.", 20)
 
-	makeSlider("Ping", 0, 1000, 5, "%d ms", function() return S.ping end, function(v) S.ping = v end)
-	makeSlider("Jitter", 0, 100, 1, "+/- %d", function() return S.jitter end, function(v) S.jitter = v end)
+	makeSlider("Ping", 0, 1000, 5, "%d", function() return S.ping end, function(v) S.ping = v end)
+	makeSlider("Jitter", 0, 100, 1, "%d", function() return S.jitter end, function(v) S.jitter = v end)
 	makeSlider("Speed", 1, 10, 1, "%d", function() return S.jitterSpeed end, function(v) S.jitterSpeed = v end)
 
-	local line = new("Frame", {
-		LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, 0, 0, 1),
-		BackgroundColor3 = T.BORDER,
-		BorderSizePixel = 0,
-	}, box)
-
-	local realLbl = makeNote("Real ping: -", T.TEXT_COLOR)
-	local shownLbl = makeNote("Shown ping: -", T.TEXT_COLOR)
+	local realLbl = makeNote("Real ping: -", 0)
+	local shownLbl = makeNote("Shown ping: -", 0)
 	-- (the old hook / overlay status lines are gone on purpose)
 	local function statusLines()
 	end
