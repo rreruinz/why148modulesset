@@ -17,6 +17,10 @@
 --   you shoot (its Ammo drops to 0), or is empty when the triggerbot is about to fire it, it equips another gun:
 --   one that still has ammo AND reaches the target (range: Double-Barrel 85, Tactical 65, Revolver 250), shotguns
 --   first. If no gun reaches, the one that reaches farthest; if every gun is empty it does nothing.
+--   CLOSE RANGE: while the target is inside 55 studs it chains the Revolver and the Tactical instead:
+--   Revolver, Revolver, Tactical, then it starts over (2 revolver shots, 1 tactical shot, repeat). A shot is
+--   counted when the Ammo of the gun in hand goes down. A gun that is empty or not owned is skipped in the
+--   pattern. Outside 55 studs the normal rules above apply.
 --
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
 --   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
@@ -35,7 +39,7 @@
 
 local CONFIG = {
 	Enabled = false, Key = Enum.KeyCode.T, Mode = "Toggle", HitPart = "Any", FireMethod = "Tool Activate",
-	RequireTool = false, MinDist = 0, MaxDist = 1000, TeamCheck = false, ForceFieldCheck = false,
+	RequireTool = false, MinDist = 0, MaxDist = 1000, VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false,
 	HealthCheck = false, MinHealth = 20, KnockedCheck = false, DelayMs = 0, RandomDelay = false,
 	RandMin = 10, RandMax = 60, ReleaseMs = 15, CooldownMs = 0, GraceMs = 50, HitboxPx = 6, LeadMs = 40,
 	AutoLead = false, MaxLeadStuds = 10, Rings = 2, RingRays = 8, LosRays = 7, MaxCandidates = 6,
@@ -58,7 +62,7 @@ local ENUMS = {
 }
 
 local BOOLS = {
-	Enabled = true, RequireTool = true, TeamCheck = true, ForceFieldCheck = true,
+	Enabled = true, RequireTool = true, VisibleCheck = true, TeamCheck = true, ForceFieldCheck = true,
 	HealthCheck = true, KnockedCheck = true, RandomDelay = true, AutoLead = true, KillChain = true,
 }
 
@@ -82,6 +86,9 @@ local KILL_GUNS = {
 	{ name = "[Revolver]", range = 250, rank = 3 },
 }
 local KILL_TRY_EVERY = 0.3 -- seconds between switch attempts (an equip takes a moment)
+local COMBO_RANGE = 55 -- studs: inside this the guns are chained as COMBO says
+local COMBO = { 3, 3, 2 } -- indexes into KILL_GUNS: Revolver, Revolver, TacticalShotgun, then again
+local COMBO_RESET = 3 -- seconds without a target in range: the pattern starts again at the first Revolver shot
 
 -- Which gun to switch to. ammoOf[i] = ammo of KILL_GUNS[i] (nil = not owned), dist = studs to the target (nil =
 -- unknown), skip = the empty gun in hand. Guns that have ammo and reach the target come first, shotguns before the
@@ -444,7 +451,7 @@ local function createTriggerbot(userOpts)
 				else
 					return res, model, plr, hum
 				end
-			elseif inst.Transparency >= 0.95 and not inst.CanCollide then
+			elseif not S.VisibleCheck or (inst.Transparency >= 0.95 and not inst.CanCollide) then
 				exBuf[#exBuf + 1] = inst
 			else
 				return res, nil, nil, nil
@@ -670,6 +677,7 @@ local function createTriggerbot(userOpts)
 	-- KILL CHAIN (zee hood only). Looks at the three KILL_GUNS every frame while the option is on.
 	---------------------------------------------------------------------
 	local kcTool, kcAmmo, kcPending, kcTryAt = nil, nil, false, -10
+	local kcStep, kcComboAt = 1, -10 -- position in COMBO, last time a target was in combo range
 
 	local function charOf()
 		local c = player.Character
@@ -706,6 +714,53 @@ local function createTriggerbot(userOpts)
 			return (c.info.root.Position - myPos).Magnitude
 		end
 		return nil
+	end
+
+	-- studs to the player nearest the crosshair, from the list detect() just built (no new scan); nil = nobody
+	local function crosshairDistance()
+		local cam = workspace.CurrentCamera
+		local c = cam and det.candidates > 0 and candBuf[1]
+		if c then
+			return (c.info.root.Position - originPos(cam)).Magnitude
+		end
+		return nil
+	end
+
+	-- Close range: Revolver, Revolver, Tactical, repeat. Returns true while it is busy switching guns.
+	local function comboStep(now, shot, curIdx, tools, ammoOf, hum)
+		if not armed then
+			return false
+		end
+		local dist = crosshairDistance()
+		if dist == nil or dist > COMBO_RANGE then
+			if now - kcComboAt > COMBO_RESET then
+				kcStep = 1
+			end
+			return false
+		end
+		kcComboAt = now
+		if shot and curIdx == COMBO[kcStep] then
+			kcStep = kcStep % #COMBO + 1 -- that shot is done: on to the next gun in the pattern
+		end
+		local want
+		for n = 0, #COMBO - 1 do -- the gun for this step, skipping guns that are empty or missing
+			local s = (kcStep - 1 + n) % #COMBO + 1
+			local gi = COMBO[s]
+			if tools[gi] and ammoOf[gi] and ammoOf[gi] > 0 then
+				want, kcStep = gi, s
+				break
+			end
+		end
+		if want == nil or want == curIdx then
+			return false
+		end
+		if now - kcTryAt >= KILL_TRY_EVERY then
+			kcTryAt = now
+			pcall(function()
+				hum:EquipTool(tools[want])
+			end)
+		end
+		return true
 	end
 
 	local function killChainStep(now)
@@ -746,7 +801,11 @@ local function createTriggerbot(userOpts)
 		if kcTool == tool and kcAmmo ~= nil and kcAmmo > 0 and ammo <= 0 then
 			kcPending = true -- it just ran dry: it was being shot
 		end
+		local shot = kcTool == tool and kcAmmo ~= nil and ammo < kcAmmo -- Ammo went down: one shot was fired
 		kcTool, kcAmmo = tool, ammo
+		if comboStep(now, shot, curIdx, tools, ammoOf, hum) then
+			return
+		end
 		if ammo > 0 then
 			kcPending = false
 			return
@@ -1021,6 +1080,7 @@ local SECTIONS = {
 		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode" },
 	} },
 	{ title = "checks", rows = {
+		{ id = "visible", title = "Visible Check", switch = "VisibleCheck" },
 		{ id = "team", title = "Team Check", switch = "TeamCheck" },
 		{ id = "ff", title = "Forcefield Check", switch = "ForceFieldCheck" },
 		{ id = "knocked", title = "Knocked Check", switch = "KnockedCheck", note = "[zee hood only]" },
