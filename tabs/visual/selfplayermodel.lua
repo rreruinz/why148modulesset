@@ -6,13 +6,14 @@
 -- without looking at other players first.
 --   * left drag  = rotate / look around      * right drag = move the view (pan)
 --   * mouse wheel = zoom                       * Reset button = back to the default view
---   * the copy mirrors your animations / accessories live and rebuilds itself when your character changes
+--   * it is built from your avatar's outfit (clothes, colors, accessories) and rebuilds when that changes
 --
 -- Other visuals can use the copy through  getgenv().Y1_SELFMODEL :
 --   .Viewport, .Camera, .GetModel()            the ViewportFrame, its camera and the current clone (or nil)
 --   .OnModel = { function(model) ... end }     called (pcall) every time a new clone was built
 --   .Reset()  .Show(true/false/nil)            default view / force open (nil = follow the tab again)
 --
+-- (It is a still preview of your avatar - it does not copy your movement.)
 -- build(page, ctx): `page` is the Visuals tab page (its Visible flag decides when the pop-out is open).
 -- Returns { Unload = function }
 
@@ -48,7 +49,7 @@ function Module.build(page, ctx)
 	end
 
 	-- ---------- look ----------
-	local PANEL_W, GAP = 230, 8
+	local PANEL_W, GAP = 262, 8
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
 	local BOX_BOTTOM = Color3.fromRGB(12, 12, 14)
 	local BOX_LINE = Color3.fromRGB(48, 48, 55)
@@ -112,7 +113,7 @@ function Module.build(page, ctx)
 	local DEF_YAW, DEF_PITCH = math.pi, 0.12 -- the character faces -Z, so the camera starts in front of it
 	local yaw, pitch, zoom = DEF_YAW, DEF_PITCH, 1
 	local pan = Vector3.new(0, 0, 0)
-	local BASE_DIST, CENTER_Y = 8, 0.2
+	local BASE_DIST, CENTER_Y = 12, 0
 
 	local function resetView()
 		yaw, pitch, zoom, pan = DEF_YAW, DEF_PITCH, 1, Vector3.new(0, 0, 0)
@@ -125,71 +126,88 @@ function Module.build(page, ctx)
 		camera.CFrame = CFrame.lookAt(target + dir * (BASE_DIST * zoom), target)
 	end
 
-	-- ---------- the clone of the local character ----------
-	local model, realParts, cloneParts = nil, {}, {}
+	-- ---------- the avatar preview ----------
+	-- A fresh model built from your avatar's HumanoidDescription (clothes, colors, accessories), standing still in a
+	-- neutral pose. It does NOT copy how you move. Rebuilt when your outfit or character changes.
+	local model = nil
 	local api
 	local dirty, dirtyAt = true, 0
+	local token = 0
 	local charConns = {}
 
-	local function clearClone()
+	local function clearModel()
+		token = token + 1
 		if model then
 			pcall(function() model:Destroy() end)
 		end
-		model, realParts, cloneParts = nil, {}, {}
+		model = nil
 	end
 
-	local function collectParts(m, out)
+	local function finishModel(m)
 		for _, d in ipairs(m:GetDescendants()) do
-			if d:IsA("BasePart") then out[#out + 1] = d end
+			if d:IsA("BasePart") then
+				d.Anchored = true
+				d.CanCollide = false
+				d.CanTouch = false
+				d.CanQuery = false
+			elseif d:IsA("LuaSourceContainer") or d:IsA("Sound") or d:IsA("BillboardGui") then
+				pcall(function() d:Destroy() end)
+			end
 		end
+		local hum = m:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		end
+		-- stand at the origin facing -Z, centered on its bounding box
+		m:PivotTo(CFrame.new(0, 0, 0))
+		local cf, size = m:GetBoundingBox()
+		m:PivotTo(CFrame.new(-cf.Position) * m:GetPivot())
+		BASE_DIST = math.max(size.Y * 2.15, 9)
 	end
 
 	local function rebuild()
 		dirty = false
-		clearClone()
+		clearModel()
+		local my = token
 		local char = LocalPlayer.Character
-		local rootPart = char and char:FindFirstChild("HumanoidRootPart")
-		if not char or not rootPart then
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum then
 			status.Text = "waiting for your character ..."
 			return
 		end
-		local was = char.Archivable
-		char.Archivable = true
-		local ok, clone = pcall(function() return char:Clone() end)
-		char.Archivable = was
-		if not ok or not clone then
-			status.Text = "could not copy your character"
-			return
-		end
-		local rp, cp = {}, {}
-		collectParts(char, rp)
-		collectParts(clone, cp)
-		if #rp ~= #cp then
-			clone:Destroy()
-			status.Text = "could not copy your character"
-			return
-		end
-		local junk = {}
-		for _, d in ipairs(clone:GetDescendants()) do
-			if d:IsA("LuaSourceContainer") or d:IsA("Sound") or d:IsA("BillboardGui") or d:IsA("SurfaceGui")
-				or d:IsA("ForceField") or d:IsA("Humanoid") or d:IsA("Animator") or d:IsA("BodyMover") then
-				junk[#junk + 1] = d
+		status.Text = "loading ..."
+		task.spawn(function()
+			local m
+			local okD, desc = pcall(function() return hum:GetAppliedDescription() end)
+			if okD and desc then
+				local okM, res = pcall(function() return Players:CreateHumanoidModelFromDescription(desc, hum.RigType) end)
+				if okM and res then m = res end
 			end
-		end
-		for _, d in ipairs(junk) do pcall(function() d:Destroy() end) end
-		for _, p in ipairs(cp) do
-			p.Anchored = true
-			p.CanCollide = false
-			p.CanTouch = false
-			p.CanQuery = false
-		end
-		clone.Name = "SelfPreview"
-		clone.Parent = viewport
-		model, realParts, cloneParts = clone, rp, cp
-		status.Text = ""
-		if type(api.OnModel) == "table" then
-			for _, fn in ipairs(api.OnModel) do pcall(fn, clone) end
-		end
+			if not m then -- fallback: a copy of the character (keeps the Humanoid so clothes / colors still show)
+				local was = char.Archivable
+				char.Archivable = true
+				local okC, clone = pcall(function() return char:Clone() end)
+				char.Archivable = was
+				if okC and clone then m = clone end
+			end
+			if my ~= token then
+				if m then pcall(function() m:Destroy() end) end
+				return
+			end
+			if not m then
+				status.Text = "could not build the preview"
+				return
+			end
+			finishModel(m)
+			m.Name = "SelfPreview"
+			m.Parent = viewport
+			model = m
+			status.Text = ""
+			if type(api.OnModel) == "table" then
+				for _, fn in ipairs(api.OnModel) do pcall(fn, m) end
+			end
+		end)
 	end
 
 	local function markDirty()
@@ -202,22 +220,19 @@ function Module.build(page, ctx)
 		charConns = {}
 		markDirty()
 		if not char then return end
-		charConns[#charConns + 1] = char.DescendantAdded:Connect(function(d)
-			if d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("CharacterMesh") or d:IsA("BodyColors") or d:IsA("Tool") or d:IsA("SpecialMesh") or d:IsA("BasePart") then
+		local function outfit(d)
+			if d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("CharacterMesh") or d:IsA("BodyColors") then
 				markDirty()
 			end
-		end)
-		charConns[#charConns + 1] = char.DescendantRemoving:Connect(function(d)
-			if d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("Tool") or d:IsA("BasePart") then
-				markDirty()
-			end
-		end)
+		end
+		charConns[#charConns + 1] = char.DescendantAdded:Connect(outfit)
+		charConns[#charConns + 1] = char.DescendantRemoving:Connect(outfit)
 	end
 
 	local conns = {}
 	conns[#conns + 1] = LocalPlayer.CharacterAdded:Connect(function(c) hookCharacter(c) end)
 	conns[#conns + 1] = LocalPlayer.CharacterRemoving:Connect(function()
-		clearClone()
+		clearModel()
 		status.Text = "waiting for your character ..."
 	end)
 	hookCharacter(LocalPlayer.Character)
@@ -305,19 +320,6 @@ function Module.build(page, ctx)
 			rebuild()
 		end
 
-		if model then
-			local char = LocalPlayer.Character
-			local rootPart = char and char:FindFirstChild("HumanoidRootPart")
-			if rootPart then
-				local inv = rootPart.CFrame:Inverse()
-				for i = 1, #cloneParts do
-					local rpart, cpart = realParts[i], cloneParts[i]
-					if rpart and cpart and rpart.Parent and cpart.Parent then
-						cpart.CFrame = inv * rpart.CFrame
-					end
-				end
-			end
-		end
 		updateCamera()
 	end)
 
@@ -326,6 +328,8 @@ function Module.build(page, ctx)
 	if hub and type(hub.AddMistHole) == "function" then
 		pcall(hub.AddMistHole, root)
 		registered = true
+	else
+		status.Text = "update hub_panels.lua (mist hole missing)"
 	end
 
 	api = {
@@ -348,7 +352,7 @@ function Module.build(page, ctx)
 			if registered and hub and type(hub.RemoveMistHole) == "function" then
 				pcall(hub.RemoveMistHole, root)
 			end
-			clearClone()
+			clearModel()
 			if genv.Y1_SELFMODEL == api then genv.Y1_SELFMODEL = nil end
 			root:Destroy()
 		end,
