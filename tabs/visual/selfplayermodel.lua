@@ -3,15 +3,18 @@
 --
 -- A pop-out panel that slides out to the RIGHT of the main panel while the Visuals tab is open (same height as the
 -- main panel, narrower). It shows a live 3D copy of YOUR character in a ViewportFrame, so you can preview visuals
--- without looking at other players first.
---   * left drag  = rotate / look around      * right drag (or shift + drag) = move the view sideways / up / down
---   * mouse wheel = zoom                       * Reset button = back to the default view
+-- without looking at other players first. It has the same double outline as the main ui.
+--   * left drag  = turn the model left / right (it only turns sideways, never up / down)
+--   * right drag (or shift + drag) = move the view sideways / up / down        * mouse wheel = zoom
 --   * it is built from your avatar's outfit (clothes, colors, accessories) and rebuilds when that changes
 --
 -- Other visuals can use the copy through  getgenv().Y1_SELFMODEL :
 --   .Viewport, .Camera, .GetModel()            the ViewportFrame, its camera and the current clone (or nil)
 --   .OnModel = { function(model) ... end }     called (pcall) every time a new clone was built
 --   .Reset()  .Show(true/false/nil)            default view / force open (nil = follow the tab again)
+--
+-- The mist is kept clear over the pop-out: it registers itself with the hub (ctx.Hub, or getgenv().HUB_UI when the
+-- ctx it was built with does not carry the hub), so the pop-out is never fogged.
 --
 -- (It is a still preview of your avatar - it does not copy your movement.)
 -- build(page, ctx): `page` is the Visuals tab page (its Visible flag decides when the pop-out is open).
@@ -25,6 +28,7 @@ function Module.build(page, ctx)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local UIS = game:GetService("UserInputService")
+	local GuiService = game:GetService("GuiService")
 	local CollectionService = game:GetService("CollectionService")
 	local LocalPlayer = Players.LocalPlayer
 	local NO_DRAG = ctx.NoDragTag or "HubNoDrag"
@@ -48,34 +52,56 @@ function Module.build(page, ctx)
 		return { Unload = function() end }
 	end
 
+	local genv = (getgenv and getgenv()) or _G
+
 	-- ---------- look ----------
 	local PANEL_W, GAP = 262, 8
+	local OUTER_STROKE, INNER_GAP = 2, 7 -- the main ui's double outline: thick outer line, a gap, a thin inner line
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
 	local BOX_BOTTOM = Color3.fromRGB(12, 12, 14)
 	local BOX_LINE = Color3.fromRGB(48, 48, 55)
-	local PANEL_BG = T.PANEL_BG or Color3.fromRGB(16, 16, 19)
+	local PANEL_BG = T.PANEL_BG or Color3.fromRGB(13, 13, 15)
+	local OUTLINE = T.OUTLINE or Color3.fromRGB(100, 100, 110)
+	local INNER_LINE = T.INNER_LINE or Color3.fromRGB(60, 60, 68)
 	local TEXT_ON = T.TEXT_ACTIVE or Color3.fromRGB(255, 255, 255)
 	local TEXT_DIM = T.TEXT_IDLE or Color3.fromRGB(150, 150, 158)
 	local ANIM_TIME = 0.45
 
+	-- outer frame (2px outline) with an inner frame (1px outline) inset by INNER_GAP, like every panel of the hub
 	local root = mk("Frame", {
-		Name = "SelfModelPanel", BackgroundColor3 = PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true,
+		Name = "SelfModelPanel", BackgroundColor3 = PANEL_BG, BorderSizePixel = 0,
 		Active = true, Visible = false, ZIndex = 2, Size = UDim2.fromOffset(0, 300),
 	}, screenGui)
-	mk("UIStroke", { Color = BOX_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter }, root)
+	mk("UIStroke", {
+		Name = "OuterOutline", Color = OUTLINE, Thickness = OUTER_STROKE,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter,
+	}, root)
 	CollectionService:AddTag(root, NO_DRAG)
 
-	-- content has a fixed width; the root only reveals it while it grows (smooth slide-out)
-	local content = mk("Frame", { Name = "Content", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(0, PANEL_W, 1, 0), ZIndex = 2 }, root)
+	local inner = mk("Frame", {
+		Name = "Inner", BackgroundColor3 = PANEL_BG, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 2,
+		Position = UDim2.fromOffset(INNER_GAP, INNER_GAP), Size = UDim2.new(1, -INNER_GAP * 2, 1, -INNER_GAP * 2),
+	}, root)
+	mk("UIStroke", {
+		Name = "InnerOutline", Color = INNER_LINE, Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter,
+	}, inner)
+
+	-- content has a fixed width; the inner frame only reveals it while it grows (smooth slide-out)
+	local content = mk("Frame", {
+		Name = "Content", BackgroundTransparency = 1, BorderSizePixel = 0,
+		Size = UDim2.new(0, PANEL_W - INNER_GAP * 2, 1, 0), ZIndex = 2,
+	}, inner)
 
 	mk("TextLabel", {
 		Name = "Title", BackgroundTransparency = 1, BorderSizePixel = 0, Text = "Preview", Font = Enum.Font.Gotham, TextSize = 12,
-		TextColor3 = TEXT_ON, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(11, 8), Size = UDim2.new(1, -22, 0, 16), ZIndex = 3,
+		TextColor3 = TEXT_ON, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(8, 7), Size = UDim2.new(1, -16, 0, 16), ZIndex = 3,
 	}, content)
 
+	-- the preview box takes all the room under the title
 	local box = mk("Frame", {
 		Name = "ViewBox", BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, ClipsDescendants = true,
-		Position = UDim2.fromOffset(8, 28), Size = UDim2.new(1, -16, 1, -28 - 52), ZIndex = 3,
+		Position = UDim2.fromOffset(6, 28), Size = UDim2.new(1, -12, 1, -28 - 6), ZIndex = 3,
 	}, content)
 	mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(BOX_TOP, BOX_BOTTOM) }, box)
 	mk("UIStroke", { Color = BOX_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter }, box)
@@ -89,34 +115,19 @@ function Module.build(page, ctx)
 	camera.Parent = viewport
 	viewport.CurrentCamera = camera
 
-	local hint = mk("TextLabel", {
-		Name = "Hint", BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = TEXT_DIM,
-		Text = "drag: rotate   right drag: move   scroll: zoom", TextWrapped = true,
-		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		Position = UDim2.new(0, 11, 1, -46), Size = UDim2.new(1, -22, 0, 14), ZIndex = 3,
-	}, content)
 	local status = mk("TextLabel", {
 		Name = "Status", BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = TEXT_DIM,
 		Text = "", Position = UDim2.fromScale(0, 0.45), Size = UDim2.new(1, 0, 0, 16), ZIndex = 5,
 	}, box)
 
-	-- square gradient button like the rest of the hub
-	local resetBtn = mk("TextButton", {
-		Name = "Reset", BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, AutoButtonColor = false,
-		Text = "Reset view", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = TEXT_ON,
-		Position = UDim2.new(0, 8, 1, -26), Size = UDim2.new(1, -16, 0, 20), ZIndex = 3,
-	}, content)
-	mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(BOX_TOP, BOX_BOTTOM) }, resetBtn)
-	mk("UIStroke", { Color = BOX_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, LineJoinMode = Enum.LineJoinMode.Miter }, resetBtn)
-
 	-- ---------- camera orbit ----------
-	local DEF_YAW, DEF_PITCH = math.pi, 0.12 -- the character faces -Z, so the camera starts in front of it
-	local yaw, pitch, zoom = DEF_YAW, DEF_PITCH, 1
+	local DEF_YAW, DEF_PITCH, DEF_ZOOM = math.pi, 0.12, 0.86 -- the character faces -Z, so the camera starts in front of it; a little closer
+	local yaw, pitch, zoom = DEF_YAW, DEF_PITCH, DEF_ZOOM
 	local pan = Vector3.new(0, 0, 0)
 	local BASE_DIST, CENTER_Y = 18, 0
 
 	local function resetView()
-		yaw, pitch, zoom, pan = DEF_YAW, DEF_PITCH, 1, Vector3.new(0, 0, 0)
+		yaw, pitch, zoom, pan = DEF_YAW, DEF_PITCH, DEF_ZOOM, Vector3.new(0, 0, 0)
 	end
 
 	local function updateCamera()
@@ -237,7 +248,7 @@ function Module.build(page, ctx)
 	end)
 	hookCharacter(LocalPlayer.Character)
 
-	-- ---------- input: rotate / pan / zoom ----------
+	-- ---------- input: turn / pan / zoom ----------
 	-- Done with UserInputService and a hit test on the preview box, so nothing on top can swallow the mouse.
 	local p = 0 -- open amount: 0 closed .. 1 open (driven by the animation below)
 	local dragging, panning = false, false
@@ -248,7 +259,7 @@ function Module.build(page, ctx)
 	end
 	local function mouseXY()
 		local m = UIS:GetMouseLocation()
-		local inset = game:GetService("GuiService"):GetGuiInset()
+		local inset = GuiService:GetGuiInset()
 		return Vector2.new(m.X, m.Y - inset.Y) -- same space as AbsolutePosition
 	end
 	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
@@ -277,8 +288,8 @@ function Module.build(page, ctx)
 		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
 			local d = input.Delta
 			if dragging then
+				-- only turns the model sideways (left / right); the up / down tilt never changes
 				yaw = yaw - d.X * 0.012
-				pitch = math.clamp(pitch + d.Y * 0.012, -1.4, 1.4)
 			elseif panning then
 				-- move the view sideways (any distance on the x axis) and up / down
 				local k = 0.003 * BASE_DIST * zoom
@@ -292,9 +303,30 @@ function Module.build(page, ctx)
 			end
 		end
 	end)
-	conns[#conns + 1] = resetBtn.MouseButton1Click:Connect(resetView)
-	conns[#conns + 1] = resetBtn.MouseEnter:Connect(function() resetBtn.TextColor3 = Color3.fromRGB(255, 255, 255) end)
-	conns[#conns + 1] = resetBtn.MouseLeave:Connect(function() resetBtn.TextColor3 = TEXT_ON end)
+
+	-- ---------- keep the mist clear over the pop-out ----------
+	-- The hub fogs the whole screen except the rectangles registered here. The hub is taken from ctx, or - when the
+	-- ctx this module was built with does not carry it (visual.lua may not pass it on) - from getgenv().HUB_UI.
+	local registeredWith = nil
+	local function findHub()
+		local h = ctx.Hub
+		if not (h and type(h.AddMistHole) == "function") then
+			h = genv.HUB_UI
+		end
+		if h and type(h.AddMistHole) == "function" then
+			return h
+		end
+		return nil
+	end
+	local function registerHole()
+		if registeredWith then return end
+		local h = findHub()
+		if h then
+			local ok = pcall(h.AddMistHole, root)
+			if ok then registeredWith = h end
+		end
+	end
+	registerHole()
 
 	-- ---------- open / close animation, follows the main panel ----------
 	local function tabShown()
@@ -307,11 +339,12 @@ function Module.build(page, ctx)
 	end
 
 	local forced = nil -- nil = follow the tab, true / false = forced
-	local registered = false
 
 	local function ease(t) return 1 - (1 - t) * (1 - t) * (1 - t) end
 
 	local hb = RunService.Heartbeat:Connect(function(dt)
+		if not registeredWith then registerHole() end -- (if the hub was not there yet at build time)
+
 		local want = forced
 		if want == nil then want = tabShown() end
 		if want then
@@ -342,15 +375,6 @@ function Module.build(page, ctx)
 		updateCamera()
 	end)
 
-	-- keep the mist clear over the pop-out too (the main code exposes Hub.AddMistHole)
-	local hub = ctx.Hub
-	if hub and type(hub.AddMistHole) == "function" then
-		pcall(hub.AddMistHole, root)
-		registered = true
-	else
-		status.Text = "update hub_panels.lua (mist hole missing)"
-	end
-
 	api = {
 		Viewport = viewport,
 		Camera = camera,
@@ -359,7 +383,6 @@ function Module.build(page, ctx)
 		Reset = resetView,
 		Show = function(v) forced = v end,
 	}
-	local genv = (getgenv and getgenv()) or _G
 	genv.Y1_SELFMODEL = api
 
 	return {
@@ -368,8 +391,8 @@ function Module.build(page, ctx)
 			hb:Disconnect()
 			for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 			for _, c in ipairs(charConns) do pcall(function() c:Disconnect() end) end
-			if registered and hub and type(hub.RemoveMistHole) == "function" then
-				pcall(hub.RemoveMistHole, root)
+			if registeredWith and type(registeredWith.RemoveMistHole) == "function" then
+				pcall(registeredWith.RemoveMistHole, root)
 			end
 			clearModel()
 			if genv.Y1_SELFMODEL == api then genv.Y1_SELFMODEL = nil end
