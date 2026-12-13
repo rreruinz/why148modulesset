@@ -1,14 +1,14 @@
 -- spoofer1.lua  (Y1 Misc > Extras > Extra Needs: the Hitbox Spoofer)
 -- ASCII only, conservative syntax (no += and no continue). No console output on purpose.
 --
--- This is the old hitboxspoofer.lua with the look of the Extras page: a name + switch on top and one inset box under it.
+-- This is the old hitboxspoofer.lua with the look of the Extras page: a gradient square + name, the description under it.
 -- It is now its OWN switch: it no longer follows the Hitbox Expander. Switch it on when you use the expander (or
 -- any big hitbox) and it does two things for every player:
 --   1) BLOOD: blood comes out at its usual place on the body part that was hit, even though the HumanoidRootPart is big.
 --   2) ARMOR: the armor visual (DefenseBBGUI + Vest) keeps its normal size and position no matter how big the hitbox is.
 -- Switched off (or unloaded) everything is put back.
 --
--- Build signature: Spoofer.build(parent, T, H, ctx) -> { Root = frame, Box = settings box, Unload = fn }
+-- Build signature: Spoofer.build(parent, T, H, ctx) -> { Root = frame, Box = frame, Unload = fn }
 
 local HitboxSpoofer = {}
 
@@ -668,19 +668,27 @@ local Spoofer = {}
 
 function Spoofer.build(parent, T, H, ctx)
 	local TweenService = game:GetService("TweenService")
-	local new, corner, stroke, label = H.new, H.corner, H.stroke, H.label
+	local new, label = H.new, H.label
 	local TITLE = "Hitbox Spoofer"
+	local DESC = "Keeps blood on the body part that was hit and the armor visual at its normal size, even with a big hitbox. Use it together with the Hitbox Expander."
 
-	-- layout (same numbers as the Main page of misc1.lua / extra2.lua)
-	local HEADER_H = 28
-	local BOX_PAD = 10
-	local BOX_GAP = 9
-	local ROW_H = 28
-	local SLIDER_H = 38
-	local FAST = T.FAST
-	local SMOOTH = T.SMOOTH
+	-- same colors and rows as the rest of the Extras page (square gradient button + name, description under the name)
+	local WHITE = Color3.fromRGB(255, 255, 255)
+	local C = {
+		TEXT_IDLE = T.TEXT_IDLE or Color3.fromRGB(120, 120, 128),
+		TEXT_HOVER = T.TEXT_HOVER or Color3.fromRGB(190, 190, 198),
+		TEXT_ACTIVE = T.TEXT_ACTIVE or Color3.fromRGB(255, 255, 255),
+		FACE_BOTTOM = T.FACE_BOTTOM or Color3.fromRGB(18, 18, 22),
+		OUTLINE = T.OUTLINE or Color3.fromRGB(70, 70, 80),
+		INNER_LINE = T.INNER_LINE or Color3.fromRGB(40, 40, 46),
+	}
+	local ROW_H = 20
+	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-	-- one section: name + switch on top, one inset box (the settings) under it
+	local function tw(obj, props)
+		TweenService:Create(obj, FAST, props):Play()
+	end
+
 	local holder = new("Frame", {
 		Name = "SpooferHolder",
 		Size = UDim2.new(1, 0, 0, 0),
@@ -690,111 +698,72 @@ function Spoofer.build(parent, T, H, ctx)
 	}, parent)
 	new("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		HorizontalAlignment = Enum.HorizontalAlignment.Left,
 		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, 12),
+		Padding = UDim.new(0, 6),
 	}, holder)
-
-	local head = new("Frame", {
-		Name = "Header",
-		LayoutOrder = 1,
-		Size = UDim2.new(1, 0, 0, HEADER_H),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, holder)
-	label(head, TITLE, UDim2.fromOffset(2, 0), UDim2.new(1, -56, 1, 0),
-		Enum.Font.GothamBold, 14, T.TEXT_COLOR)
-
-	local function makeSwitch(row, onChange)
-		local on = false
-		local track = new("TextButton", {
-			AutoButtonColor = false,
-			Text = "",
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, 0, 0.5, 0),
-			Size = UDim2.fromOffset(38, 20),
-			BackgroundColor3 = T.CLUSTER_BG,
-			BorderSizePixel = 0,
-		}, row)
-		corner(track, 100)
-		stroke(track, T.BORDER, 1, 0)
-		local knob = new("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 3, 0.5, 0),
-			Size = UDim2.fromOffset(14, 14),
-			BackgroundColor3 = T.DIM_TEXT,
-			BorderSizePixel = 0,
-		}, track)
-		corner(knob, 100)
-		track.Activated:Connect(function()
-			on = not on
-			local pos = UDim2.new(0, 3, 0.5, 0)
-			local tc = T.CLUSTER_BG
-			local kc = T.DIM_TEXT
-			if on then
-				pos = UDim2.new(0, 21, 0.5, 0)
-				tc = T.JOIN_BG
-				kc = T.BLACK
-			end
-			TweenService:Create(knob, SMOOTH, { Position = pos }):Play()
-			TweenService:Create(knob, FAST, { BackgroundColor3 = kc }):Play()
-			TweenService:Create(track, FAST, { BackgroundColor3 = tc }):Play()
-			onChange(on)
-		end)
-	end
-
-	local box = new("Frame", {
-		Name = "Settings",
-		LayoutOrder = 2,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = T.WELL,
-		BorderSizePixel = 0,
-	}, holder)
-	corner(box, 6)
-	stroke(box, T.BORDER, 1, 0)
-	new("UIPadding", {
-		PaddingLeft = UDim.new(0, BOX_PAD),
-		PaddingRight = UDim.new(0, BOX_PAD),
-		PaddingTop = UDim.new(0, BOX_PAD),
-		PaddingBottom = UDim.new(0, BOX_PAD),
-	}, box)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Vertical,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, BOX_GAP),
-	}, box)
-	local boxN = 0
-	local function nextOrder()
-		boxN = boxN + 1
-		return boxN
-	end
-
-	-- a wrapped line of small text
-	local function makeNote(text, color)
-		local n = label(box, text, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 0),
-			Enum.Font.Gotham, 11, color or T.DIM_TEXT)
-		n.LayoutOrder = nextOrder()
-		n.TextWrapped = true
-		n.TextTruncate = Enum.TextTruncate.None
-		n.TextYAlignment = Enum.TextYAlignment.Top
-		n.AutomaticSize = Enum.AutomaticSize.Y
-		return n
-	end
 
 	local spoofer = HitboxSpoofer.new()
-	local okState = true
 
-	makeSwitch(head, function(on)
-		local ok = pcall(function()
+	-- the row: gradient square + name
+	local row = new("Frame", {
+		Name = "Row", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, ROW_H), BackgroundTransparency = 1, BorderSizePixel = 0,
+	}, holder)
+	local hit = new("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+	}, row)
+	local nameLbl = label(row, TITLE, UDim2.fromOffset(20, 0), UDim2.new(1, -20, 1, 0), Enum.Font.Gotham, 12, C.TEXT_IDLE)
+	nameLbl.ZIndex = 2
+
+	local box = new("TextButton", {
+		AutoButtonColor = false, Text = "", Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = C.FACE_BOTTOM, BorderSizePixel = 0, ZIndex = 2,
+	}, row)
+	local line = new("UIStroke", { Color = C.INNER_LINE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+	local fill = new("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
+	}, box)
+	new("UIGradient", { Rotation = 90, Color = ColorSequence.new(C.TEXT_ACTIVE, C.TEXT_IDLE) }, fill)
+
+	local on = false
+	local function paint()
+		tw(fill, { BackgroundTransparency = on and 0 or 1 })
+		tw(line, { Color = on and C.OUTLINE or C.INNER_LINE })
+	end
+	box.MouseEnter:Connect(function()
+		if not on then
+			tw(line, { Color = C.OUTLINE })
+		end
+	end)
+	box.MouseLeave:Connect(paint)
+	box.Activated:Connect(function()
+		on = not on
+		paint()
+		tw(nameLbl, { TextColor3 = on and C.TEXT_ACTIVE or C.TEXT_IDLE })
+		pcall(function()
 			spoofer:SetEnabled(on)
 		end)
-		okState = ok
+	end)
+	hit.MouseEnter:Connect(function()
+		if not on then
+			tw(nameLbl, { TextColor3 = C.TEXT_HOVER })
+		end
+	end)
+	hit.MouseLeave:Connect(function()
+		tw(nameLbl, { TextColor3 = on and C.TEXT_ACTIVE or C.TEXT_IDLE })
 	end)
 
-	makeNote("Keeps blood on the body part that was hit and the armor visual at its normal size, even with a big hitbox.")
-	makeNote("Use it together with the Hitbox Expander.")
+	-- the description, right under the name (lined up with it)
+	local wrap = new("Frame", {
+		Name = "Description", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+	}, holder)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 20) }, wrap)
+	local note = label(wrap, DESC, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 0), Enum.Font.Gotham, 11, C.TEXT_IDLE)
+	note.TextWrapped = true
+	note.TextTruncate = Enum.TextTruncate.None
+	note.TextYAlignment = Enum.TextYAlignment.Top
+	note.AutomaticSize = Enum.AutomaticSize.Y
 
 	local unloaded = false
 	local function unload()
@@ -810,7 +779,7 @@ function Spoofer.build(parent, T, H, ctx)
 		end)
 	end
 
-	return { Root = holder, Box = box, Unload = unload }
+	return { Root = holder, Box = holder, Unload = unload }
 end
 
 return Spoofer
