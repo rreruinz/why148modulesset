@@ -1138,6 +1138,37 @@ function Trigger.build(container, ctx)
 		env.Y1_TRIGGERBOT = api
 	end
 
+	-- config save / load (main/configsave.lua): restore the saved settings, and let the hub read the current ones
+	local hubRef = ctx.Hub or (ctx.Parent and ctx.Parent.Hub)
+	local CFG_ID = "trigger"
+	local function cfgGet()
+		local out = {}
+		for key in pairs(CONFIG) do
+			local v = api:Get(key)
+			if type(v) == "table" and type(v.name) == "string" then
+				v = v.name -- a mouse side button
+			end
+			if v ~= nil then
+				out[key] = v
+			end
+		end
+		return out
+	end
+	if hubRef and type(hubRef.GetPending) == "function" then
+		local init = hubRef.GetPending(CFG_ID)
+		if type(init) == "table" then
+			for key, v in pairs(init) do
+				if key ~= "Enabled" then
+					pcall(api.Set, api, key, v)
+				end
+			end
+			if init.Enabled ~= nil then
+				pcall(api.Set, api, "Enabled", init.Enabled)
+			end
+		end
+		hubRef.Register(CFG_ID, cfgGet)
+	end
+
 	if not api:SideButtonsAvailable() then
 		warn("[trigger] the mouse side buttons (Mouse4 / Mouse5) can not be read on this executor: it has no iskeypressed / iskeydown, "
 			.. "and Roblox itself cannot see those buttons. Workaround: remap the side button to a keyboard key in your mouse software and bind that key.")
@@ -1939,6 +1970,9 @@ function Trigger.build(container, ctx)
 			end)
 		end
 		conns = {}
+		if hubRef and type(hubRef.Unregister) == "function" then
+			hubRef.Unregister(CFG_ID, cfgGet)
+		end
 		if env and env.Y1_TRIGGERBOT == api then
 			env.Y1_TRIGGERBOT = nil
 		end
