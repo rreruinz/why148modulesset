@@ -18,7 +18,7 @@
 --
 -- TARGETING
 --   * Only players inside the FOV circle (radius in pixels around the crosshair) are looked at.
---   * Target By: Crosshair (closest to the crosshair), Distance (closest in studs) or Health (lowest health).
+--   * Target: always the player closest to the crosshair inside the FOV circle (it only switches when another is clearly closer).
 --   * Aim Part: Head, Torso or Closest (whichever of the two is nearer the crosshair on screen).
 --   * Sticky Target keeps the current target as long as it stays valid, instead of picking again every frame.
 --   * Smoothing: 0 = snap, higher = slower and softer. Auto Lead / Lead predicts where a moving target will be.
@@ -38,7 +38,7 @@
 
 local CONFIG = {
 	Enabled = false, Key = Enum.UserInputType.MouseButton2, Mode = "Hold", AimMethod = "Camera", AimPart = "Head",
-	TargetMode = "Crosshair", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
+	CrosshairMode = "Auto", RequireTool = false, Sticky = false,
 	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = true, Smoothness = 30,
 	VisibleCheck = true, TeamCheck = false, ForceFieldCheck = false, HealthCheck = false, MinHealth = 20,
 	KnockedCheck = false, AutoLead = false, LeadMs = 40, MaxLeadStuds = 10,
@@ -53,7 +53,6 @@ local ENUMS = {
 	Mode = { "Hold", "Toggle", "Always" },
 	AimMethod = { "Camera", "Mouse" },
 	AimPart = { "Head", "Torso", "Closest" },
-	TargetMode = { "Crosshair", "Distance", "Health" },
 	CrosshairMode = { "Auto", "Cursor", "Center" },
 }
 
@@ -327,8 +326,16 @@ local function createAim(userOpts)
 		return ms / 1000
 	end
 
-	local function leadVector(root, lead)
-		local vel = root.AssemblyLinearVelocity
+	local function leadVector(info, lead)
+		-- smoothed velocity: the raw one is noisy and made the aim point shake
+		local stamp = os.clock()
+		if info.sv == nil or stamp - info.svAt > 0.25 then
+			info.sv, info.svAt = info.root.AssemblyLinearVelocity, stamp
+		elseif stamp - info.svAt > 0.001 then
+			info.sv = info.sv:Lerp(info.root.AssemblyLinearVelocity, 0.25)
+			info.svAt = stamp
+		end
+		local vel = info.sv
 		if lead <= 0 or vel.Magnitude < 1 then
 			return Vector3.new(0, 0, 0)
 		end
@@ -362,7 +369,7 @@ local function createAim(userOpts)
 	end)
 
 	-- the part to aim at (and where it will be), or nil
-	local function pickPart(cam, info, ref)
+	local function pickPart(cam, info, ref, keep)
 		local head = info.char:FindFirstChild("Head")
 		local torso = info.char:FindFirstChild("UpperTorso") or info.char:FindFirstChild("Torso") or info.root
 		local want = S.AimPart
@@ -384,6 +391,13 @@ local function createAim(userOpts)
 				end
 			end
 		end
+		-- keep the part aimed at last frame unless the other one is clearly closer (no flipping)
+		if keep and best and keep ~= best and (keep == head or keep == torso) then
+			local kv = cam:WorldToViewportPoint(keep.Position)
+			if (Vector2.new(kv.X, kv.Y) - ref).Magnitude <= bestOff + 12 then
+				return keep
+			end
+		end
 		return best
 	end
 
@@ -396,11 +410,11 @@ local function createAim(userOpts)
 		if d < S.MinDist or d > S.MaxDist then
 			return nil
 		end
-		local part = pickPart(cam, info, ref)
+		local part = pickPart(cam, info, ref, target and target.plr == plr and target.part or nil)
 		if not part then
 			return nil
 		end
-		local point = part.Position + leadVector(info.root, lead)
+		local point = part.Position + leadVector(info, lead)
 		local v = cam:WorldToViewportPoint(point)
 		if v.Z <= 0 then
 			return nil
@@ -417,20 +431,27 @@ local function createAim(userOpts)
 	end
 
 	local function score(t)
-		if S.TargetMode == "Distance" then
-			return t.dist
-		elseif S.TargetMode == "Health" then
-			return t.health
-		end
-		return t.off
+		return t.off -- always the player closest to the crosshair
 	end
 
 	local function applyAim(cam, t, ref, dt)
 		local sm = math.clamp(S.Smoothness, 0, 99) / 100
 		local a = 1 - sm ^ (dt * 60)
 		if S.AimMethod == "Mouse" and moveRel ~= nil then
-			resX = resX + (t.screen.X - ref.X) * a
-			resY = resY + (t.screen.Y - ref.Y) * a
+			local dx, dy = t.screen.X - ref.X, t.screen.Y - ref.Y
+			if math.sqrt(dx * dx + dy * dy) < 2 then
+				resX, resY = 0, 0 -- on target: do not move the mouse at all (this is what made it jitter)
+				return
+			end
+			-- close only part of the gap per frame: the mouse lands a frame late, a bigger step overshoots
+			local g = math.min(a, 0.4)
+			local sx, sy = dx * g, dy * g
+			local len = math.sqrt(sx * sx + sy * sy)
+			if len > 80 then
+				sx, sy = sx * 80 / len, sy * 80 / len
+			end
+			resX = resX + sx
+			resY = resY + sy
 			local mx = resX >= 0 and math.floor(resX) or math.ceil(resX)
 			local my = resY >= 0 and math.floor(resY) or math.ceil(resY)
 			resX, resY = resX - mx, resY - my
@@ -487,6 +508,15 @@ local function createAim(userOpts)
 						end
 					end
 				end
+			end
+		end
+
+		-- do not hop between two players that are about equally close: switch only when the new one is clearly closer
+		if best and target and target.plr ~= best.plr and target.plr.Parent then
+			local curInfo = getInfo(target.plr)
+			local cur = curInfo and evaluate(cam, target.plr, curInfo, ref, myPos, camPos, lead)
+			if cur and score(best) > score(cur) * 0.75 then
+				best = cur
 			end
 		end
 
@@ -695,7 +725,6 @@ local SECTIONS = {
 	{ title = "options", rows = {
 		{ id = "method", title = "Aim Method", dropdown = "AimMethod", dropW = 115 },
 		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 115 },
-		{ id = "by", title = "Target By", dropdown = "TargetMode", dropW = 115 },
 		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 115 },
 	} },
 	{ title = "fov", rows = {
@@ -816,19 +845,33 @@ function Aim.build(container, ctx)
 	---------------------------------------------------------------------
 	-- FOV circle: a round outline around the crosshair, as big as the FovPx radius
 	---------------------------------------------------------------------
+	-- the circle lives in its OWN ScreenGui, so it keeps showing when the whole Hub is closed or hidden
+	local fovGui = Instance.new("ScreenGui")
+	fovGui.Name = "Y1AimFov"
+	fovGui.ResetOnSpawn = false
+	fovGui.IgnoreGuiInset = true -- positions are plain viewport pixels
+	fovGui.DisplayOrder = 1000
+	fovGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	local okH, hui = pcall(function()
+		return gethui()
+	end)
+	if okH and typeof(hui) == "Instance" then
+		fovGui.Parent = hui
+	else
+		fovGui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+	end
 	local fov = mk("Frame", {
 		Name = "AimFov", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0,
 		Size = UDim2.fromOffset(0, 0), Visible = false, ZIndex = 60, Active = false,
-	}, screenGui)
+	}, fovGui)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, fov)
 	local fovLine = stroke(fov, T.OUTLINE)
-	CollectionService:AddTag(fov, ctx.NoDragTag)
 
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
 		if not running then
 			return
 		end
-		if not (api:Get("ShowFov") and api:Get("Enabled") and isShown(container)) then
+		if not (api:Get("ShowFov") and api:Get("Enabled")) then
 			fov.Visible = false
 			return
 		end
@@ -837,10 +880,9 @@ function Aim.build(container, ctx)
 			fov.Visible = false
 			return
 		end
-		local inset = GuiService:GetGuiInset()
 		local r = api:Get("FovPx")
 		fov.Size = UDim2.fromOffset(r * 2, r * 2)
-		fov.Position = UDim2.fromOffset(ref.X - inset.X, ref.Y - inset.Y)
+		fov.Position = UDim2.fromOffset(ref.X, ref.Y)
 		fovLine.Color = api:GetTarget() and T.TEXT_ACTIVE or (api:IsArmed() and T.TEXT_HOVER or T.OUTLINE)
 		fov.Visible = true
 	end)
@@ -1499,7 +1541,7 @@ function Aim.build(container, ctx)
 			env.Y1_AIM = nil
 		end
 		if fov.Parent then
-			fov:Destroy()
+			fovGui:Destroy()
 		end
 		if list.Parent then
 			list:Destroy()
