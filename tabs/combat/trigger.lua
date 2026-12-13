@@ -5,6 +5,13 @@
 --   [#] Triggerbot          [...]    [#] = square gradient button (click to turn on / off)
 --   [ ] Require Tool                 the key box on the right: click it, press a key (Esc / Backspace clears)
 --
+-- KEYBIND: any keyboard key, Mouse 2, Mouse 3 and the two mouse SIDE buttons (Mouse4 = back, Mouse5 = forward).
+--   Roblox itself cannot see the side buttons (UserInputService has no input type for them), so they are read
+--   with the executor's  iskeypressed(vk)  (Windows virtual-key codes 0x05 / 0x06), polled every frame. That only
+--   works when your executor has iskeypressed (or iskeydown). If it has neither, the side buttons cannot be read:
+--   a warning is printed once, and the workaround is to remap the side button to a keyboard key in your mouse
+--   software (Logitech G Hub, Razer Synapse, X-Mouse Button Control, ...) and bind that key.
+--
 -- RIGHT-CLICK a row (or left-click a row that has no square) to open its pop-out, floating just under the row.
 --   * Triggerbot's pop-out: "show in list" (a tiny gradient square, does nothing yet) and "mode".
 --   * "mode" is a drop-down. Its choices open in their OWN small pop-out under the mode box (same width as
@@ -48,6 +55,18 @@ local BOOLS = {
 	Enabled = true, RequireTool = true, TeamCheck = true, ForceFieldCheck = true,
 	HealthCheck = true, KnockedCheck = true, RandomDelay = true, AutoLead = true,
 }
+
+-- The mouse side buttons as keybinds. A keybind is normally an Enum.KeyCode or an Enum.UserInputType; a side
+-- button is one of these tables instead (always these same two tables, so == works). vk = Windows virtual-key code.
+--   api:Set("Key", SIDE[1])   or   api:Set("Key", "Mouse4")
+local SIDE = {
+	{ kind = "side", name = "Mouse4", vk = 0x05 }, -- back button
+	{ kind = "side", name = "Mouse5", vk = 0x06 }, -- forward button
+}
+local SIDE_BY_NAME = {}
+for i = 1, #SIDE do
+	SIDE_BY_NAME[SIDE[i].name] = SIDE[i]
+end
 
 -- ray against one axis of a box (slab method)
 local function slab(o, d, h, tmin, tmax)
@@ -130,6 +149,50 @@ local function createTriggerbot(userOpts)
 	pcall(function()
 		vim = game:GetService("VirtualInputManager")
 	end)
+
+	-- Reading the mouse side buttons. Roblox cannot see them, so they are read through the executor's
+	-- iskeypressed(vk) (or iskeydown) when there is one. isrbxactive (if there is one) keeps a press made in
+	-- another window from counting.
+	local okK, keyPressed = pcall(function()
+		return iskeypressed
+	end)
+	if not okK or type(keyPressed) ~= "function" then
+		okK, keyPressed = pcall(function()
+			return iskeydown
+		end)
+	end
+	if not okK or type(keyPressed) ~= "function" then
+		keyPressed = nil
+	end
+	local okA, rbxActive = pcall(function()
+		return isrbxactive
+	end)
+	if not okA or type(rbxActive) ~= "function" then
+		rbxActive = nil
+	end
+	local sideFailed = false
+
+	-- true / false = the side button is down / up, nil = it cannot be read here
+	local function readSide(sb)
+		if keyPressed == nil or sideFailed then
+			return nil
+		end
+		if rbxActive ~= nil then
+			local okW, active = pcall(rbxActive)
+			if okW and active == false then
+				return false
+			end
+		end
+		local ok, down = pcall(keyPressed, sb.vk)
+		if not ok then
+			sideFailed = true
+			return nil
+		end
+		if type(down) == "number" then
+			return down ~= 0
+		end
+		return down == true
+	end
 
 	local function holdingTool()
 		local char = player.Character
@@ -218,6 +281,42 @@ local function createTriggerbot(userOpts)
 
 	local function refreshArmed()
 		setArmed(S.Enabled and S.Mode == "Always")
+	end
+
+	-- The keybind was pressed / released (by a keyboard key, a mouse button, or a side button).
+	local function bindDown()
+		if not running or not S.Enabled or S.Mode == "Always" then
+			return
+		end
+		setArmed(S.Mode == "Hold" or not armed)
+	end
+
+	local function bindUp()
+		if running and S.Mode == "Hold" then
+			setArmed(false)
+		end
+	end
+
+	-- A side button never arrives as an input event, so while one is the keybind it is checked every frame and
+	-- turned into the same press / release as any other key.
+	local sideDown = false
+	local function pollSide()
+		local key = S.Key
+		if type(key) ~= "table" then
+			sideDown = false
+			return
+		end
+		local down = readSide(key)
+		if down == nil then
+			return
+		end
+		if down and not sideDown then
+			sideDown = true
+			bindDown()
+		elseif not down and sideDown then
+			sideDown = false
+			bindUp()
+		end
 	end
 
 	local clsCache = {}
@@ -597,10 +696,14 @@ local function createTriggerbot(userOpts)
 		end
 	end)
 	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		pollSide() -- a mouse side button as the keybind
 		tick(os.clock())
 	end)
 
 	local function matches(input, bind)
+		if type(bind) == "table" then
+			return false -- a side button never comes through UserInputService (pollSide handles it)
+		end
 		if bind.EnumType == Enum.KeyCode then
 			return input.KeyCode == bind
 		end
@@ -617,7 +720,7 @@ local function createTriggerbot(userOpts)
 		if processed and S.Key.EnumType == Enum.KeyCode then
 			return
 		end
-		setArmed(S.Mode == "Hold" or not armed)
+		bindDown()
 	end)
 
 	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
@@ -625,7 +728,7 @@ local function createTriggerbot(userOpts)
 			if S.Key == Enum.UserInputType.MouseButton1 and os.clock() < mouseIgnoreUntil then
 				return
 			end
-			setArmed(false)
+			bindUp()
 		end
 	end)
 
@@ -636,10 +739,16 @@ local function createTriggerbot(userOpts)
 			return false
 		end
 		if name == "Key" then
-			if typeof(value) ~= "EnumItem" or (value.EnumType ~= Enum.KeyCode and value.EnumType ~= Enum.UserInputType) then
+			if type(value) == "string" and SIDE_BY_NAME[value] then
+				value = SIDE_BY_NAME[value] -- "Mouse4" / "Mouse5"
+			end
+			local isSide = type(value) == "table" and SIDE_BY_NAME[value.name] == value
+			if not isSide and (typeof(value) ~= "EnumItem" or (value.EnumType ~= Enum.KeyCode and value.EnumType ~= Enum.UserInputType)) then
 				return false
 			end
 			S.Key = value
+			-- a side button that is held right now (you just pressed it to pick it) does not count as a press
+			sideDown = isSide and (readSide(value) == true) or false
 			setArmed(false)
 			return true
 		end
@@ -690,6 +799,16 @@ local function createTriggerbot(userOpts)
 
 	function api:IsFiring()
 		return firing
+	end
+
+	-- can the mouse side buttons be read on this executor? (needs iskeypressed or iskeydown)
+	function api:SideButtonsAvailable()
+		return keyPressed ~= nil and not sideFailed
+	end
+
+	-- true / false = a side button (one of SIDE) is down / up, nil = it cannot be read
+	function api:ReadSide(sb)
+		return readSide(sb)
 	end
 
 	function api:OnState(fn)
@@ -816,6 +935,11 @@ function Trigger.build(container, ctx)
 	local api = createTriggerbot(CONFIG)
 	if env then
 		env.Y1_TRIGGERBOT = api
+	end
+
+	if not api:SideButtonsAvailable() then
+		warn("[trigger] the mouse side buttons (Mouse4 / Mouse5) can not be read on this executor: it has no iskeypressed / iskeydown, "
+			.. "and Roblox itself cannot see those buttons. Workaround: remap the side button to a keyboard key in your mouse software and bind that key.")
 	end
 
 	local function tw(obj, info, props)
@@ -1371,12 +1495,16 @@ function Trigger.build(container, ctx)
 
 	---------------------------------------------------------------------
 	-- key box: "[None]" until set, narrows to "[...]" while you pick a key, then smoothly widens to fit whatever
-	-- it ends up showing. Click it, then press a key (Escape / Backspace clears it, Mouse 2 / 3 work too).
+	-- it ends up showing. Click it, then press a key (Escape / Backspace clears it). Mouse 2, Mouse 3 and the
+	-- side buttons Mouse4 / Mouse5 work too (the side buttons need iskeypressed on the executor, see the top).
 	---------------------------------------------------------------------
 	local function keyText()
 		local k = api:Get("Key")
 		if k == nil or k == Enum.KeyCode.Unknown then
 			return "[None]"
+		end
+		if type(k) == "table" then
+			return "[" .. k.name .. "]" -- a mouse side button: [Mouse4] / [Mouse5]
 		end
 		if k.EnumType == Enum.KeyCode then
 			return "[" .. (KEY_SHORT[k.Name] or k.Name) .. "]"
@@ -1400,6 +1528,18 @@ function Trigger.build(container, ctx)
 		tw(btn, FAST, { Size = UDim2.fromOffset(keyWidth(str), ROW_H) })
 	end
 
+	-- the picked key (or side button) is set and the key box shows it
+	local function finishListen(value)
+		local btn = listening
+		if not btn then
+			return
+		end
+		listening = nil
+		api:Set("Key", value)
+		btn.TextColor3 = keyColor()
+		fitKey(btn, keyText())
+	end
+
 	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
 		if not running or not listening then
 			return
@@ -1418,11 +1558,38 @@ function Trigger.build(container, ctx)
 		else
 			return
 		end
-		local btn = listening
-		listening = nil
-		api:Set("Key", value)
-		btn.TextColor3 = keyColor()
-		fitKey(btn, keyText())
+		finishListen(value)
+	end)
+
+	-- While the key box waits for a key, the side buttons are watched every frame (they never arrive as input
+	-- events). Whatever is already held when the box starts waiting does not count: only a new press does.
+	local sideHeld, watching = {}, nil
+	conns[#conns + 1] = RunService.Heartbeat:Connect(function()
+		if not running then
+			return
+		end
+		if not listening then
+			watching = nil
+			return
+		end
+		if not api:SideButtonsAvailable() then
+			return
+		end
+		if watching ~= listening then
+			watching = listening
+			for i = 1, #SIDE do
+				sideHeld[i] = api:ReadSide(SIDE[i]) == true
+			end
+			return
+		end
+		for i = 1, #SIDE do
+			local down = api:ReadSide(SIDE[i]) == true
+			if down and not sideHeld[i] then
+				finishListen(SIDE[i])
+				return
+			end
+			sideHeld[i] = down
+		end
 	end)
 
 	---------------------------------------------------------------------
