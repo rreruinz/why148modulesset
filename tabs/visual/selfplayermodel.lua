@@ -249,9 +249,14 @@ function Module.build(page, ctx)
 	hookCharacter(LocalPlayer.Character)
 
 	-- ---------- input: turn / pan / zoom ----------
-	-- Done with UserInputService and a hit test on the preview box, so nothing on top can swallow the mouse.
+	-- A press starts a drag; while the button is held the mouse position is read EVERY FRAME and the difference is
+	-- used (more dependable than the mouse-move events and their Delta). A press on the preview box is caught from
+	-- the ViewportFrame's own event and also from a hit test, so one of them always catches it.
 	local p = 0 -- open amount: 0 closed .. 1 open (driven by the animation below)
-	local dragging, panning = false, false
+	local mode, button = nil, nil -- the drag in progress ("turn" / "pan") and the mouse button or finger that started it
+	local lastM = Vector2.new(0, 0)
+	local touchPos, touchHeld = Vector2.new(0, 0), false
+
 	local function overBox(pos)
 		if not root.Visible or p < 0.6 then return false end
 		local at, size = box.AbsolutePosition, box.AbsoluteSize
@@ -262,47 +267,77 @@ function Module.build(page, ctx)
 		local inset = GuiService:GetGuiInset()
 		return Vector2.new(m.X, m.Y - inset.Y) -- same space as AbsolutePosition
 	end
-	conns[#conns + 1] = UIS.InputBegan:Connect(function(input)
+
+	local function beginDrag(newMode, btn, startPos)
+		if mode then return end
+		mode, button = newMode, btn
+		lastM = startPos or UIS:GetMouseLocation()
+	end
+
+	local function pressed(input)
 		local t = input.UserInputType
 		if t == Enum.UserInputType.MouseButton1 then
-			if overBox(mouseXY()) then
-				if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then panning = true else dragging = true end
-			end
+			-- left drag turns the model; shift + left drag moves the view like a right drag
+			beginDrag(UIS:IsKeyDown(Enum.KeyCode.LeftShift) and "pan" or "turn", t)
 		elseif t == Enum.UserInputType.MouseButton2 then
-			if overBox(mouseXY()) then panning = true end
+			beginDrag("pan", t)
 		elseif t == Enum.UserInputType.Touch then
-			if overBox(Vector2.new(input.Position.X, input.Position.Y)) then dragging = true end
+			touchHeld, touchPos = true, Vector2.new(input.Position.X, input.Position.Y)
+			beginDrag("turn", t, touchPos)
+		end
+	end
+
+	conns[#conns + 1] = viewport.InputBegan:Connect(pressed) -- from the preview box itself
+	conns[#conns + 1] = UIS.InputBegan:Connect(function(input) -- from a hit test, in case the box did not get it
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.MouseButton2 then
+			if overBox(mouseXY()) then pressed(input) end
+		elseif t == Enum.UserInputType.Touch then
+			if overBox(Vector2.new(input.Position.X, input.Position.Y)) then pressed(input) end
 		end
 	end)
 	conns[#conns + 1] = UIS.InputEnded:Connect(function(input)
-		local t = input.UserInputType
-		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-			dragging = false
-			panning = false
-		elseif t == Enum.UserInputType.MouseButton2 then
-			panning = false
+		if input.UserInputType == Enum.UserInputType.Touch then
+			touchHeld = false
 		end
 	end)
 	conns[#conns + 1] = UIS.InputChanged:Connect(function(input)
 		local t = input.UserInputType
-		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
-			local d = input.Delta
-			if dragging then
-				-- only turns the model sideways (left / right); the up / down tilt never changes
-				yaw = yaw - d.X * 0.012
-			elseif panning then
-				-- move the view sideways (any distance on the x axis) and up / down
-				local k = 0.003 * BASE_DIST * zoom
-				local right = Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
-				pan = pan - right * (d.X * k) + Vector3.new(0, d.Y * k, 0)
-				pan = Vector3.new(math.clamp(pan.X, -80, 80), math.clamp(pan.Y, -40, 40), math.clamp(pan.Z, -80, 80))
-			end
+		if t == Enum.UserInputType.Touch then
+			touchPos = Vector2.new(input.Position.X, input.Position.Y)
 		elseif t == Enum.UserInputType.MouseWheel then
 			if overBox(mouseXY()) then
 				zoom = math.clamp(zoom * (1 - input.Position.Z * 0.1), 0.25, 4)
 			end
 		end
 	end)
+
+	-- runs every frame: follows the mouse while a drag is held, ends it when the button comes up
+	local function stepDrag()
+		if not mode then return end
+		local down, m
+		if button == Enum.UserInputType.Touch then
+			down, m = touchHeld, touchPos
+		else
+			down, m = UIS:IsMouseButtonPressed(button), UIS:GetMouseLocation()
+		end
+		if not down then
+			mode, button = nil, nil
+			return
+		end
+		local dx, dy = m.X - lastM.X, m.Y - lastM.Y
+		lastM = m
+		if mode == "turn" then
+			-- only turns the model sideways (left / right); the up / down tilt never changes
+			yaw = yaw - dx * 0.012
+		else
+			-- move the view sideways (any distance on the x axis) and up / down
+			local k = 0.003 * BASE_DIST * zoom
+			local right = Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
+			pan = pan - right * (dx * k) + Vector3.new(0, dy * k, 0)
+			pan = Vector3.new(math.clamp(pan.X, -80, 80), math.clamp(pan.Y, -40, 40), math.clamp(pan.Z, -80, 80))
+		end
+	end
 
 	-- ---------- keep the mist clear over the pop-out ----------
 	-- The hub fogs the whole screen except the rectangles registered here. The hub is taken from ctx, or - when the
@@ -344,6 +379,7 @@ function Module.build(page, ctx)
 
 	local hb = RunService.Heartbeat:Connect(function(dt)
 		if not registeredWith then registerHole() end -- (if the hub was not there yet at build time)
+		stepDrag()
 
 		local want = forced
 		if want == nil then want = tabShown() end
