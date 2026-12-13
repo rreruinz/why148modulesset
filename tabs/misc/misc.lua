@@ -2,8 +2,8 @@
 -- Roblox Lua. Built into the "Misc" tab of the main panel by hub_panels.lua.
 --
 -- Same look as tabs/combat/combat.lua, but only two background panels side by side (no Silent / Trigger tabs):
---   * LEFT:  built from tabs/misc/misc1.lua  (downloaded from the same repo)
---   * RIGHT: built from tabs/misc/misc2.lua  (downloaded from the same repo)
+--   * LEFT  "Movement": built from tabs/misc/misc1.lua  (downloaded from the same repo)
+--   * RIGHT "Extras":   built from tabs/misc/misc2.lua  (downloaded from the same repo)
 -- Both boxes start at the same height and end at the bottom of the page, with a title above each.
 --
 -- hub_panels.lua calls  build(page, ctx)  once. ctx = { Make, Theme, Load, Width, Height, NoDragTag }
@@ -24,8 +24,8 @@ function Module.build(page, ctx)
 	local PAD, GAP = 10, 10 -- space around the boxes / between the two columns
 	local TITLE_H = 16 -- room above each box for its title
 
-	-- titles shown above the two boxes (change them to whatever you like)
-	local LEFT_TITLE, RIGHT_TITLE = "Misc 1", "Misc 2"
+	-- titles shown above the two boxes
+	local LEFT_TITLE, RIGHT_TITLE = "Movement", "Extras"
 
 	-- box look: lighter at the top, darker at the bottom (keep the difference small)
 	local BOX_TOP = Color3.fromRGB(28, 28, 32)
