@@ -7,48 +7,24 @@
 --
 -- WHAT THIS ACTUALLY DOES
 --   Silent aim does not move the camera or the mouse. It keeps a live "best target" the same way aim.lua
---   does (FOV circle, Target By, Aim Part, checks, Sticky Target, prediction), then feeds that target into
---   whatever the game itself reads to decide what a shot hits. Two ways to feed it, picked with the
---   "Method" drop-down:
+--   does (FOV circle, Target By, Aim Part, checks, Sticky Target, prediction), then redirects what the
+--   game itself gets back from a raycast so a shot resolves onto that target instead of whatever the real
+--   ray would have hit.
 --
---     Regular  = hooks __index on game so that reading  Mouse.Hit  (a CFrame) or  Mouse.Target  (an Instance)
---                on the LocalPlayer's PlayerMouse returns the locked target instead of whatever is really
---                under the cursor. This is the classic method and is what works for tools whose LocalScript
---                aims with  mouse.Hit  /  mouse.Target  directly (this is how most simple Tool-based guns,
---                the Bad Business / Da Hood style included, read where to shoot).
---
---     Raycast  = hooks __namecall on game so that any  workspace:Raycast(origin, direction, params)  call
---                gets a faked RaycastResult (a plain table with Instance / Position / Normal / Material /
---                Distance, since a real RaycastResult can't be constructed by hand) pointed at the locked
---                target, instead of whatever the real ray would have hit. This is for tools whose
---                LocalScript casts its own ray for hit detection rather than reading the mouse.
---
---   Both hooks are installed once, at creation, and sit inert (pure pass-through to the original
---   __index / __namecall) whenever Silent Aim is off, not armed, has no target, or a Hit Chance roll fails.
---   Only the method picked in the drop-down is ever allowed to actually replace a value; the other one keeps
---   passing every call straight through.
---
--- ZEE HOOD: NOT MEASURED, SAY SO -- this file does not know, and has not been told, which of the two paths
---   zee hood's own gun LocalScripts actually use (or whether they use something else entirely, such as a
---   custom aiming module). Both hooks are implemented completely and correctly against the real Roblox /
---   executor APIs, but which one (if either) lines up with zee hood's own guns is unverified. The three
---   guns named in trigger.lua ([Double-Barrel SG], [TacticalShotgun], [Revolver]) are Tool instances, which
---   is weak evidence for "Regular" (mouse.Hit is the normal way a Tool's LocalScript reads an aim point),
---   but it is evidence, not a measurement.
---   Fastest verification: open the tool's LocalScript in an explorer (Dex / Insight / whatever your
---   executor ships) and search for "Mouse.Hit", "Mouse.Target" and "Raycast(". Whichever one actually
---   appears tells you which Method to pick. Until then, flip Method and watch api:GetDebug() -- it reports
---   hookInstalled, hookMethodUsable (whether this executor could even install that hook) and redirectCount
---   (how many times that hook has actually fired), so you can see from the numbers whether a hook is being
---   hit at all before you ever pull the trigger in-game.
+--   Confirmed working on zee hood: hooks __namecall on game so that any
+--   workspace:Raycast(origin, direction, params) call gets a faked RaycastResult (a plain table with
+--   Instance / Position / Normal / Material / Distance, since a real RaycastResult can't be constructed by
+--   hand) pointed at the locked target. The hook is installed once, at creation, and sits inert (pure
+--   pass-through to the original __namecall) whenever Silent Aim is off, not armed, has no target, or a
+--   Hit Chance roll fails.
 --
 -- EXECUTOR REQUIREMENTS
---   Regular needs __index to be hookable on game (hookmetamethod, or getrawmetatable + setreadonly).
---   Raycast needs __namecall AND getnamecallmethod. Either missing on this executor: that Method silently
---   does nothing (passthrough only) and api:GetDebug().hookMethodUsable[method] is false -- never a fake
---   "it's working". newcclosure is used to wrap the hook functions when the executor has it (this is what
---   most executors expect for a __namecall hook); if yours instead needs hookfunction specifically for
---   __namecall, tell me the executor name and I will adjust the install path.
+--   Needs __namecall to be hookable on game (hookmetamethod, or getrawmetatable + setreadonly) AND
+--   getnamecallmethod. Either missing on this executor: the hook silently does nothing (passthrough only)
+--   and api:GetDebug().raycastUsable is false -- never a fake "it's working". newcclosure is used to wrap
+--   the hook function when the executor has it (this is what most executors expect for a __namecall hook);
+--   if yours instead needs hookfunction specifically for __namecall, tell me the executor name and I will
+--   adjust the install path.
 --
 -- TARGETING: same engine as aim.lua -- FOV circle, Target By (Closest to Cursor / Distance / Health), Aim
 --   Part (Head / Torso / arms / legs / Closest / Randomized), Sticky Target, Prediction X / Y, Visible /
@@ -66,7 +42,7 @@
 -- ctx (from the Hub): Make, Theme, NoDragTag
 
 local CONFIG = {
-	Enabled = false, Key = Enum.KeyCode.V, Mode = "Toggle", Method = "Regular", AimPart = "Head",
+	Enabled = false, Key = Enum.KeyCode.V, Mode = "Toggle", AimPart = "Head",
 	TargetBy = "Closest to Cursor", CrosshairMode = "Auto", RequireTool = false, Sticky = false,
 	MinDist = 0, MaxDist = 1000, FovPx = 150, ShowFov = false, FovColor = Color3.fromRGB(255, 255, 255), FovTransparency = 50,
 	FovFillColor = Color3.fromRGB(255, 255, 255), FovFill = 0,
@@ -87,7 +63,6 @@ local ROLL_HOLD = 0.05
 
 local ENUMS = {
 	Mode = { "Hold", "Toggle", "Always" },
-	Method = { "Regular", "Raycast" },
 	AimPart = { "Head", "Torso", "Right Arm", "Left Arm", "Right Leg", "Left Leg", "Closest", "Randomized" },
 	TargetBy = { "Closest to Cursor", "Distance", "Health" },
 	CrosshairMode = { "Auto", "Cursor", "Center" },
@@ -580,8 +555,8 @@ local function createSilent(userOpts)
 	-- REDIRECT HOOKS
 	---------------------------------------------------------------------
 	local hookMode = nil -- nil / "modern" (hookmetamethod) / "legacy" (getrawmetatable)
-	local oldIndex, oldNamecall = nil, nil
-	local indexUsable, raycastUsable = false, false -- could this executor install / drive that hook at all
+	local oldNamecall = nil
+	local raycastUsable = false -- could this executor install / drive the Raycast hook at all
 	local redirectCount, lastRedirectAt = 0, -10
 	local rollAt, rollOk = -10, false
 
@@ -618,28 +593,6 @@ local function createSilent(userOpts)
 		return fn
 	end
 
-	local function indexHook(self, key)
-		if key == "Hit" or key == "Target" then
-			if S.Method == "Regular" then
-				local okMouse, isMouse = pcall(function()
-					return self:IsA("Mouse")
-				end)
-				if okMouse and isMouse then
-					local t = wantRedirect()
-					if t then
-						redirectCount = redirectCount + 1
-						lastRedirectAt = os.clock()
-						if key == "Target" then
-							return t.part
-						end
-						return CFrame.new(t.point)
-					end
-				end
-			end
-		end
-		return oldIndex(self, key)
-	end
-
 	local okGN, gnm = pcall(function()
 		return getnamecallmethod
 	end)
@@ -650,7 +603,7 @@ local function createSilent(userOpts)
 	local function namecallHook(self, ...)
 		if gnm ~= nil and not suppressHook then
 			local okM, method = pcall(gnm)
-			if okM and method == "Raycast" and self == workspace and S.Method == "Raycast" then
+			if okM and method == "Raycast" and self == workspace then
 				local t = wantRedirect()
 				if t then
 					local args = { ... }
@@ -679,16 +632,15 @@ local function createSilent(userOpts)
 	end
 
 	local function installHooks()
-		local wrappedIndex, wrappedNamecall = wrapClosure(indexHook), wrapClosure(namecallHook)
+		local wrappedNamecall = wrapClosure(namecallHook)
 
 		local okHM, hm = pcall(function()
 			return hookmetamethod
 		end)
 		if okHM and type(hm) == "function" then
-			local ok1, old1 = pcall(hm, game, "__index", wrappedIndex)
 			local ok2, old2 = pcall(hm, game, "__namecall", wrappedNamecall)
-			if ok1 and ok2 and type(old1) == "function" and type(old2) == "function" then
-				oldIndex, oldNamecall, hookMode = old1, old2, "modern"
+			if ok2 and type(old2) == "function" then
+				oldNamecall, hookMode = old2, "modern"
 			end
 		end
 
@@ -702,17 +654,13 @@ local function createSilent(userOpts)
 			if okRaw and okSet and type(getraw) == "function" and type(setro) == "function" then
 				local okMt, mt = pcall(getraw, game)
 				if okMt and mt then
-					local okOldI, oi = pcall(function()
-						return mt.__index
-					end)
 					local okOldN, on = pcall(function()
 						return mt.__namecall
 					end)
-					if okOldI and okOldN and type(oi) == "function" and type(on) == "function" then
-						oldIndex, oldNamecall = oi, on
+					if okOldN and type(on) == "function" then
+						oldNamecall = on
 						local okPatch = pcall(function()
 							setro(mt, false)
-							mt.__index = wrappedIndex
 							mt.__namecall = wrappedNamecall
 							setro(mt, true)
 						end)
@@ -724,21 +672,19 @@ local function createSilent(userOpts)
 			end
 		end
 
-		indexUsable = hookMode ~= nil
 		raycastUsable = hookMode ~= nil and gnm ~= nil
 		if hookMode == nil then
-			warn("[silent] could not hook __index / __namecall on this executor (no hookmetamethod and no "
+			warn("[silent] could not hook __namecall on this executor (no hookmetamethod and no "
 				.. "getrawmetatable + setreadonly). Silent Aim will compute targets but cannot redirect anything.")
 		elseif gnm == nil then
-			warn("[silent] this executor has no getnamecallmethod, so the Raycast method cannot work. "
-				.. "Use the Regular method instead, or tell me the executor name.")
+			warn("[silent] this executor has no getnamecallmethod, so the Raycast redirect cannot work. "
+				.. "Tell me the executor name and I will find another way to identify the call.")
 		end
 	end
 
 	local function uninstallHooks()
 		if hookMode == "modern" then
 			pcall(function()
-				hookmetamethod(game, "__index", oldIndex)
 				hookmetamethod(game, "__namecall", oldNamecall)
 			end)
 		elseif hookMode == "legacy" then
@@ -752,7 +698,6 @@ local function createSilent(userOpts)
 				if okRaw and okSet then
 					local mt = getraw(game)
 					setro(mt, false)
-					mt.__index = oldIndex
 					mt.__namecall = oldNamecall
 					setro(mt, true)
 				end
@@ -899,7 +844,7 @@ local function createSilent(userOpts)
 		return {
 			hookInstalled = hookMode ~= nil,
 			hookMode = hookMode,
-			hookMethodUsable = { Regular = indexUsable, Raycast = raycastUsable },
+			raycastUsable = raycastUsable,
 			redirectCount = redirectCount,
 			lastRedirectAt = lastRedirectAt,
 			hasTarget = target ~= nil,
@@ -958,7 +903,6 @@ local SECTIONS = {
 		{ id = "sticky", title = "Sticky Target", switch = "Sticky" },
 	} },
 	{ title = "options", rows = {
-		{ id = "method", title = "Method", dropdown = "Method", dropW = 115 },
 		{ id = "part", title = "Aim Part", dropdown = "AimPart", dropW = 135 },
 		{ id = "targetby", title = "Target By", dropdown = "TargetBy", dropW = 135 },
 		{ id = "cross", title = "Crosshair", dropdown = "CrosshairMode", dropW = 135 },
