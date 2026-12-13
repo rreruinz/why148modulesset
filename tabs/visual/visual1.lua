@@ -31,6 +31,10 @@
 --   Roblox cannot see the side buttons, so they are read with the executor's iskeypressed / iskeydown (virtual-key
 --   codes 0x05 / 0x06), polled every frame. Without those functions the side buttons cannot be read.
 --
+-- Drawing objects always sit on top of every Roblox gui, so the ESP does not draw while the Hub ui is shown:
+-- it appears once the ui is hidden (the Hide UI button / the hotkey in the Theme panel, through Hub.IsVisible).
+-- Distance and health text are written in brackets: [30 studs], [8 m], [75].
+--
 -- Without a Drawing library nothing can be drawn: a warning is printed once.
 --
 -- Build signature (what visual.lua calls): Visual1.build(page, ctx) -> { Api = esp, Unload = fn }
@@ -112,7 +116,7 @@ local function lerpColor(a, b, t)
 	return Color3.new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t)
 end
 
-local function createEsp(userOpts)
+local function createEsp(userOpts, hubOf)
 	local Players = game:GetService("Players")
 	local RunService = game:GetService("RunService")
 	local UIS = game:GetService("UserInputService")
@@ -155,6 +159,21 @@ local function createEsp(userOpts)
 				Lib = lib
 			end
 		end
+	end
+
+	-- Drawing objects are always on top of every Roblox gui, so the ESP waits while the Hub ui is shown: it only
+	-- draws once the ui is hidden (Hide UI in the Theme panel). hubOf() returns the Hub (IsVisible / SetVisible).
+	-- No Hub found = nothing to wait for.
+	local function uiShown()
+		if hubOf == nil then
+			return false
+		end
+		local okH, hub = pcall(hubOf)
+		if not okH or type(hub) ~= "table" or type(hub.IsVisible) ~= "function" then
+			return false
+		end
+		local okV, shown = pcall(hub.IsVisible)
+		return okV and shown == true
 	end
 
 	-- Reading the mouse side buttons (see the top of the file).
@@ -571,9 +590,9 @@ local function createEsp(userOpts)
 			top1[#top1 + 1] = { "name", S.NameType == "Username" and plr.Name or plr.DisplayName, S.NameColor }
 		end
 		if S.HealthText and S.HealthTextPos == "Name" then
-			top1[#top1 + 1] = { "hptext", tostring(math.floor(hp + 0.5)), S.HealthTextColor }
+			top1[#top1 + 1] = { "hptext", "[" .. math.floor(hp + 0.5) .. "]", S.HealthTextColor }
 		end
-		local distStr = S.DistanceUnit == "Meters" and (math.floor(dist * STUD_TO_M + 0.5) .. " m") or (math.floor(dist + 0.5) .. " studs")
+		local distStr = S.DistanceUnit == "Meters" and ("[" .. math.floor(dist * STUD_TO_M + 0.5) .. " m]") or ("[" .. math.floor(dist + 0.5) .. " studs]")
 		if S.Distance and S.Tool then
 			top1[#top1 + 1] = { "dist", distStr, S.DistanceColor }
 		end
@@ -595,7 +614,7 @@ local function createEsp(userOpts)
 
 		-- health text next to the bar: right aligned, at the height of the bar's top
 		if S.HealthText and S.HealthTextPos == "Health Bar" then
-			local str = tostring(math.floor(hp + 0.5))
+			local str = "[" .. math.floor(hp + 0.5) .. "]"
 			local d, tw = label(e, "hptextbar", str, 0, 0, S.HealthTextColor, false)
 			if d then
 				local ty = math.clamp(y2 - h * frac - TEXT_SIZE * 0.5, y1 - 2, y2 - TEXT_SIZE)
@@ -657,7 +676,7 @@ local function createEsp(userOpts)
 	local function step()
 		frameId = frameId + 1
 		local cam = workspace.CurrentCamera
-		local show = running and armed and S.Enabled and Lib ~= nil and cam ~= nil
+		local show = running and armed and S.Enabled and Lib ~= nil and cam ~= nil and not uiShown()
 		local origin, vp = nil, nil
 		if show then
 			vp = cam.ViewportSize
@@ -940,7 +959,13 @@ function Visual1.build(container, ctx)
 			env.Y1_ESP:Unload()
 		end)
 	end
-	local api = createEsp(CONFIG)
+	local api = createEsp(CONFIG, function()
+		local h = ctx.Hub or (ctx.Parent and ctx.Parent.Hub)
+		if h == nil and env then
+			h = env.HUB_UI
+		end
+		return h
+	end)
 	if env then
 		env.Y1_ESP = api
 	end
