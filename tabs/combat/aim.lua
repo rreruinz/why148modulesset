@@ -3,16 +3,23 @@
 --
 -- 1) TRAINER: a grid with one big dot that spawns at random places. Your mouse is tracked from the moment the
 --    dot appears until you click it. Do that 25 times. Then every path you made is drawn as a green line.
--- 2) PROFILE: from those 25 paths it learns how YOU move: reaction time, how long a move takes for a given
---    distance (Fitts' law), the speed curve of a move (fast start, slow finish), how much your paths curve,
---    how often you overshoot and by how much, hand tremor, and how far from the center you usually click.
--- 3) AIMBOT: press Q to switch it on / off. It picks the closest enemy to your cursor (inside the FOV) and
---    moves the mouse with mousemoverel using your own numbers: a reaction delay, then a move with your speed
---    curve, your arc, sometimes an overshoot, a bit of tremor, and it never lands on the exact center.
+-- 2) PROFILE: it keeps your 25 REAL moves (as shapes) and learns your reaction time, Fitts' law timing,
+--    top speed, tremor and how far from the center you click. It is saved to y1_aim_profile.json and loaded
+--    again next time.
+-- 3) AIMBOT (Q toggles it). v2, built to look like a hand and not like a script:
+--      * a reaction delay (sometimes a bit longer), then the move is a REPLAY of one of your own recorded moves,
+--        stretched to the new distance and direction. Your real speed changes, curves, hesitations, overshoots
+--        and endpoint miss come with it. Every move uses a different one of your moves, slightly varied.
+--      * the replay is measured against the target, so it follows a moving target, and it learns the mouse gain
+--        (screen px per mouse px) by itself, so it works with any sensitivity.
+--      * after arriving it does NOT lock on. It holds like a hand does: the aim point wanders around the center,
+--        and every ~0.1-0.3 s it decides, with some noise, whether it is off enough to correct. A correction is a
+--        short smooth burst that covers about 70-95% of the error, so it lands a little short, then corrects again.
+--      * a hard speed limit from your own top speed, small tremor, short pauses, and a delay after a kill.
 --
 -- build(page, ctx): ctx = { Make, Theme, Load, Width, Height, NoDragTag }
--- Live settings:  getgenv().Y1_AIM.Key = Enum.KeyCode.E   .FOV = 200   .Speed = 1.2   .TeamCheck = false
---                 .AimPart = "Head" or "HumanoidRootPart"   .Enabled = true / false
+-- Live settings:  getgenv().Y1_AIM.Key = Enum.KeyCode.E   .FOV = 200   .Speed = 1.2   .Human = 1.5
+--                 .TeamCheck = false   .AimPart = "Head" or "HumanoidRootPart"   .Enabled = true / false
 -- Needs an executor with mousemoverel for the aimbot part (the trainer works without it).
 
 local Module = {}
@@ -26,6 +33,7 @@ function Module.build(page, ctx)
 	local GuiService = game:GetService("GuiService")
 	local TweenService = game:GetService("TweenService")
 	local CollectionService = game:GetService("CollectionService")
+	local HttpService = game:GetService("HttpService")
 	local Workspace = game:GetService("Workspace")
 	local localPlayer = Players.LocalPlayer
 	local NO_DRAG = ctx.NoDragTag or "HubNoDrag"
@@ -34,6 +42,7 @@ function Module.build(page, ctx)
 	local TRIALS = 25
 	local DOT = 34 -- diameter of the target dot in px
 	local GRID = 22 -- grid cell size in px
+	local FILE = "y1_aim_profile.json"
 
 	local TEXT_ON = T.TEXT_ACTIVE or Color3.fromRGB(255, 255, 255)
 	local TEXT_OFF = T.TEXT_IDLE or Color3.fromRGB(135, 135, 145)
@@ -60,12 +69,26 @@ function Module.build(page, ctx)
 		AimPart = "Head",
 		FOV = 220, -- px around the cursor / crosshair where a target can be picked
 		Speed = 1, -- 1 = your own speed, 1.5 = 50% faster
+		Human = 1, -- how much wander / noise / variation (0.5 = steadier, 2 = sloppier)
 	}
 	if genv then
 		genv.Y1_AIM = CFG
 	end
 
 	local Profile = genv and genv.Y1_AIM_PROFILE or nil
+	local loadedFromFile = false
+	if not Profile then
+		pcall(function()
+			if typeof(isfile) == "function" and typeof(readfile) == "function" and isfile(FILE) then
+				local p = HttpService:JSONDecode(readfile(FILE))
+				if type(p) == "table" and type(p.templates) == "table" and #p.templates > 0 and type(p.reaction) == "number" then
+					Profile = p
+					loadedFromFile = true
+				end
+			end
+		end)
+	end
+
 	local conns = {}
 	local function connect(signal, fn)
 		local c = signal:Connect(fn)
@@ -144,7 +167,7 @@ function Module.build(page, ctx)
 	-- layout
 	-- ---------------------------------------------------------
 	local areaTop = 28
-	local areaH = math.max(140, H - 238)
+	local areaH = math.max(130, H - 264)
 
 	label("Aim trainer", 0, 0, W - 70, 16, TEXT_ON, Enum.TextXAlignment.Left, 12)
 	local countLbl = label("0 / " .. TRIALS, W - 70, 0, 70, 16, TEXT_OFF, Enum.TextXAlignment.Right, 12)
@@ -208,10 +231,9 @@ function Module.build(page, ctx)
 	-- buttons, stats
 	local y = areaTop + areaH + 8
 	local half = math.floor((W - 6) / 2)
-	local restartBtn, pathsBtn
 	local showPaths = true
-	restartBtn = button("Restart", 0, y, half, 22, function() end)
-	pathsBtn = button("Paths: on", half + 6, y, W - half - 6, 22, function() end)
+	local restartBtn = button("Restart", 0, y, half, 22, function() end)
+	local pathsBtn = button("Paths: on", half + 6, y, W - half - 6, 22, function() end)
 	pathsBtn.set(true)
 	y = y + 22 + 6
 
@@ -223,8 +245,7 @@ function Module.build(page, ctx)
 	label("Aimbot (humanized)", 0, y, W, 14, TEXT_ON, Enum.TextXAlignment.Left, 12)
 	y = y + 14 + 4
 
-	local aimBtn
-	aimBtn = button("Aimbot: OFF  [Q]", 0, y, W, 22, function() end)
+	local aimBtn = button("Aimbot: OFF  [Q]", 0, y, W, 22, function() end)
 	y = y + 22 + 4
 
 	local teamBtn = button("Team check", 0, y, half, 22, function() end)
@@ -236,16 +257,18 @@ function Module.build(page, ctx)
 		local function refresh()
 			lbl.Text = fmt(get())
 		end
+		local function snap(v)
+			return math.clamp(math.floor(v / step + 0.5) * step, lo, hi)
+		end
 		button("-", 0, yy, 22, 22, function()
-			set(math.max(lo, math.floor((get() - step) / step * 1000 + 0.5) / 1000 * step))
+			set(snap(get() - step))
 			refresh()
 		end)
 		button("+", W - 22, yy, 22, 22, function()
-			set(math.min(hi, math.floor((get() + step) / step * 1000 + 0.5) / 1000 * step))
+			set(snap(get() + step))
 			refresh()
 		end)
 		refresh()
-		return refresh
 	end
 
 	stepper(y, function(v)
@@ -256,12 +279,20 @@ function Module.build(page, ctx)
 		CFG.FOV = v
 	end, 60, 600, 20)
 	y = y + 22 + 4
-	local speedRefresh = stepper(y, function(v)
+	stepper(y, function(v)
 		return string.format("Speed  %.1fx", v)
 	end, function()
 		return CFG.Speed
 	end, function(v)
-		CFG.Speed = math.floor(v * 10 + 0.5) / 10
+		CFG.Speed = v
+	end, 0.5, 2, 0.1)
+	y = y + 22 + 4
+	stepper(y, function(v)
+		return string.format("Human  %.1fx", v)
+	end, function()
+		return CFG.Human
+	end, function(v)
+		CFG.Human = v
 	end, 0.5, 2, 0.1)
 
 	-- ---------------------------------------------------------
@@ -288,23 +319,6 @@ function Module.build(page, ctx)
 	-- ---------------------------------------------------------
 	-- the profile: everything learned from the 25 paths
 	-- ---------------------------------------------------------
-	local function posAt(samples, t)
-		local cnt = #samples
-		if t <= samples[1].t then
-			return samples[1].p
-		end
-		for i = 2, cnt do
-			local b = samples[i]
-			if t <= b.t then
-				local a = samples[i - 1]
-				local span = b.t - a.t
-				local f = span > 0 and (t - a.t) / span or 1
-				return a.p:Lerp(b.p, f)
-			end
-		end
-		return samples[cnt].p
-	end
-
 	local function avg(list, default)
 		if #list == 0 then
 			return default
@@ -317,11 +331,8 @@ function Module.build(page, ctx)
 	end
 
 	local function computeProfile(list)
-		local reacts, mts, ids, arcs, osAmts, tremors, misses = {}, {}, {}, {}, {}, {}, {}
-		local curveSum = {}
-		for k = 0, 10 do
-			curveSum[k] = 0
-		end
+		local reacts, mts, ids, arcs, osAmts, tremors, misses, peaks = {}, {}, {}, {}, {}, {}, {}, {}
+		local templates = {}
 		local valid, signPos, osCount = 0, 0, 0
 
 		for _, tr in ipairs(list) do
@@ -343,17 +354,19 @@ function Module.build(page, ctx)
 				end
 				t0 = math.clamp(t0, 0.1, math.max(tr.time - 0.05, 0.1))
 				reacts[#reacts + 1] = t0
-				local mt = math.max(tr.time - t0, 0.05)
-				mts[#mts + 1] = mt
+				mts[#mts + 1] = math.max(tr.time - t0, 0.05)
 				ids[#ids + 1] = math.log(D / DOT + 1, 2)
 
-				-- how far along the straight line / how far to the side, over the whole move
+				-- the move itself, as a shape: time since the move started, progress along the line (u) and
+				-- sideways (l), both as a fraction of the distance. This is what the aimbot replays.
+				local pts, base = {}, nil
 				local umax, lmax, lsign = 0, 0, 1
 				for _, s in ipairs(smp) do
 					if s.t >= t0 then
+						base = base or s.t
 						local d = s.p - tr.start
-						local u = d:Dot(dir) / D
-						local l = d:Dot(perp)
+						local u, l = d:Dot(dir) / D, d:Dot(perp) / D
+						pts[#pts + 1] = { s.t - base, u, l }
 						if u > umax then
 							umax = u
 						end
@@ -363,19 +376,16 @@ function Module.build(page, ctx)
 						end
 					end
 				end
-				arcs[#arcs + 1] = lmax / D
+				if #pts >= 3 and pts[#pts][1] > 0.04 then
+					templates[#templates + 1] = { D = D, T = pts[#pts][1], pts = pts }
+				end
+				arcs[#arcs + 1] = lmax
 				if lsign > 0 then
 					signPos = signPos + 1
 				end
 				if umax - 1 > 0.03 then
 					osCount = osCount + 1
 					osAmts[#osAmts + 1] = math.min(umax - 1, 0.25)
-				end
-
-				-- progress along the line at 11 equal moments of the move (the speed curve)
-				for k = 0, 10 do
-					local pk = posAt(smp, t0 + (tr.time - t0) * k / 10)
-					curveSum[k] = curveSum[k] + (pk - tr.start):Dot(dir) / D
 				end
 
 				-- tremor: sideways wobble that is not part of the curve
@@ -390,35 +400,29 @@ function Module.build(page, ctx)
 				if cnt > 0 then
 					tremors[#tremors + 1] = sum / cnt * 0.5
 				end
+
+				-- top speed: the fastest stretch of at least 60 ms
+				local peak = 0
+				for i = 1, #smp do
+					if smp[i].t >= t0 then
+						for j = i + 1, #smp do
+							local dtj = smp[j].t - smp[i].t
+							if dtj >= 0.06 then
+								local sp = (smp[j].p - smp[i].p).Magnitude / dtj
+								if sp > peak then
+									peak = sp
+								end
+								break
+							end
+						end
+					end
+				end
+				peaks[#peaks + 1] = peak
 			end
 			misses[#misses + 1] = (tr.click - tr.target).Magnitude
 		end
 
-		local prof = { trials = #list, valid = valid }
-
-		-- speed curve c[0..10]: 0 at the start of the move, 1 at the end
-		local curve = {}
-		local c0, c10 = 0, 1
-		if valid > 0 then
-			c0, c10 = curveSum[0] / valid, curveSum[10] / valid
-		end
-		if valid >= 5 and c10 - c0 > 0.3 then
-			for k = 0, 10 do
-				local c = (curveSum[k] / valid - c0) / (c10 - c0)
-				curve[k] = math.clamp(c, 0, 1)
-				if k > 0 and curve[k] < curve[k - 1] then
-					curve[k] = curve[k - 1]
-				end
-			end
-			curve[0], curve[10] = 0, 1
-		else
-			for k = 0, 10 do
-				local x = k / 10
-				curve[k] = 3 * x * x - 2 * x * x * x
-			end
-		end
-		prof.curve = curve
-
+		local prof = { trials = #list, valid = valid, templates = templates }
 		prof.reaction = math.clamp(avg(reacts, 0.22), 0.1, 0.8)
 
 		-- move time = a + b * log2(distance / width + 1)  (Fitts' law), fitted to your moves
@@ -447,6 +451,7 @@ function Module.build(page, ctx)
 		prof.osAmt = avg(osAmts, 0.05)
 		prof.tremor = math.clamp(avg(tremors, 0.6), 0, 2.5)
 		prof.miss = math.clamp(avg(misses, 5), 1, 20)
+		prof.peak = math.clamp(avg(peaks, 1500) * 1.3, 500, 8000)
 		return prof
 	end
 
@@ -456,9 +461,9 @@ function Module.build(page, ctx)
 			return
 		end
 		statsLbl.Text = string.format(
-			"reaction %d ms   move %.2f + %.2f * ID s\narc %.1f%%   overshoot %d%% (%.1f%%)\ntremor %.2f px   miss %.1f px   (%d moves)",
-			math.floor(Profile.reaction * 1000 + 0.5), Profile.a, Profile.b, Profile.arc * 100,
-			math.floor(Profile.osProb * 100 + 0.5), Profile.osAmt * 100, Profile.tremor, Profile.miss, Profile.valid
+			"reaction %d ms   move %.2f + %.2f * ID s\ntop speed %d px/s   arc %.1f%%   overshoot %d%%\ntremor %.2f px   miss %.1f px   (%d moves kept)",
+			math.floor(Profile.reaction * 1000 + 0.5), Profile.a, Profile.b, math.floor(Profile.peak + 0.5), Profile.arc * 100,
+			math.floor(Profile.osProb * 100 + 0.5), Profile.tremor, Profile.miss, #Profile.templates
 		)
 	end
 
@@ -511,6 +516,11 @@ function Module.build(page, ctx)
 		if genv then
 			genv.Y1_AIM_PROFILE = Profile
 		end
+		pcall(function()
+			if typeof(writefile) == "function" then
+				writefile(FILE, HttpService:JSONEncode(Profile))
+			end
+		end)
 		refreshStats()
 	end
 
@@ -555,40 +565,19 @@ function Module.build(page, ctx)
 		end
 	end)
 
-	local function restart()
-		data = {}
-		clearPaths()
-		Profile = nil
-		if genv then
-			genv.Y1_AIM_PROFILE = nil
-		end
-		CFG.Enabled = false
-		aimBtn.set(false)
-		aimBtn.setText("Aimbot: OFF  [Q]")
-		state.prev = nil
-		state.active = false
-		state.pending = true
-		dot.Visible = false
-		caption.Text = "Click the dot"
-		caption.TextColor3 = TEXT_OFF
-		updateCounter()
-		refreshStats()
-	end
-
-	restartBtn.btn.MouseButton1Click:Connect(restart)
-	pathsBtn.btn.MouseButton1Click:Connect(function()
-		showPaths = not showPaths
-		pathsHolder.Visible = showPaths
-		pathsBtn.set(showPaths)
-		pathsBtn.setText(showPaths and "Paths: on" or "Paths: off")
-	end)
-
 	-- ---------------------------------------------------------
 	-- aimbot
 	-- ---------------------------------------------------------
 	local plan = nil
 	local acc = Vector2.zero
-	local flashUntil = 0
+	local gainK, gainNum, gainDen = 1, 0, 0 -- screen px the view moves per mouse px (learned while moving)
+	local lastApplied, ePrev = Vector2.zero, nil
+	local idleUntil, flashUntil = 0, 0
+	local lastTemplate = nil
+
+	local function gauss()
+		return math.sqrt(-2 * math.log(math.max(math.random(), 1e-6))) * math.cos(2 * math.pi * math.random())
+	end
 
 	local function moveMouse(dx, dy)
 		if typeof(mousemoverel) == "function" then
@@ -610,10 +599,44 @@ function Module.build(page, ctx)
 		CFG.Enabled = on
 		plan = nil
 		acc = Vector2.zero
+		ePrev, lastApplied = nil, Vector2.zero
 		aimBtn.set(on)
 		aimBtn.setText(on and "Aimbot: ON  [Q]" or "Aimbot: OFF  [Q]")
 	end
 
+	local function restart()
+		data = {}
+		clearPaths()
+		Profile = nil
+		if genv then
+			genv.Y1_AIM_PROFILE = nil
+		end
+		pcall(function()
+			if typeof(isfile) == "function" and typeof(delfile) == "function" and isfile(FILE) then
+				delfile(FILE)
+			end
+		end)
+		CFG.Enabled = false
+		plan = nil
+		aimBtn.set(false)
+		aimBtn.setText("Aimbot: OFF  [Q]")
+		state.prev = nil
+		state.active = false
+		state.pending = true
+		dot.Visible = false
+		caption.Text = "Click the dot"
+		caption.TextColor3 = TEXT_OFF
+		updateCounter()
+		refreshStats()
+	end
+
+	restartBtn.btn.MouseButton1Click:Connect(restart)
+	pathsBtn.btn.MouseButton1Click:Connect(function()
+		showPaths = not showPaths
+		pathsHolder.Visible = showPaths
+		pathsBtn.set(showPaths)
+		pathsBtn.setText(showPaths and "Paths: on" or "Paths: off")
+	end)
 	aimBtn.btn.MouseButton1Click:Connect(function()
 		setEnabled(not CFG.Enabled)
 	end)
@@ -693,37 +716,87 @@ function Module.build(page, ctx)
 		return best, bestPos
 	end
 
-	local function sOf(p)
-		local c = Profile.curve
-		p = math.clamp(p, 0, 1)
-		local x = p * 10
-		local i = math.floor(x)
-		if i >= 10 then
-			return c[10]
+	-- a move that did not come from the trainer: minimum-jerk shape, used only if no recorded move exists
+	local function synthTemplate()
+		local pts = {}
+		for i = 0, 20 do
+			local x = i / 20
+			pts[#pts + 1] = { x * 0.3, 10 * x ^ 3 - 15 * x ^ 4 + 6 * x ^ 5, 0.04 * math.sin(math.pi * x) }
 		end
-		return c[i] + (c[i + 1] - c[i]) * (x - i)
+		return { D = 200, T = 0.3, pts = pts }
 	end
 
-	local function bumpOf(p)
-		return math.sin(math.pi * math.clamp((p - 0.6) / 0.4, 0, 1))
+	-- one of YOUR recorded moves, picked at random from the ones closest in distance (never the same twice in a row)
+	local function pickTemplate(D0)
+		local list = Profile.templates
+		if type(list) ~= "table" or #list == 0 then
+			return synthTemplate()
+		end
+		local ranked = {}
+		for i, tm in ipairs(list) do
+			ranked[i] = { tm = tm, d = math.abs(math.log(math.max(tm.D, 1) / math.max(D0, 1))) }
+		end
+		table.sort(ranked, function(a, b)
+			return a.d < b.d
+		end)
+		local cnt = math.min(6, #ranked)
+		local idx = math.random(1, cnt)
+		if cnt > 1 and ranked[idx].tm == lastTemplate then
+			idx = idx % cnt + 1
+		end
+		lastTemplate = ranked[idx].tm
+		return lastTemplate
+	end
+
+	local function sampleTemplate(tm, tau)
+		local pts = tm.pts
+		if tau <= 0 then
+			return pts[1][2], pts[1][3]
+		end
+		for i = 2, #pts do
+			local b = pts[i]
+			if tau <= b[1] then
+				local a = pts[i - 1]
+				local span = b[1] - a[1]
+				local f = span > 0 and (tau - a[1]) / span or 1
+				return a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f
+			end
+		end
+		local last = pts[#pts]
+		return last[2], last[3]
+	end
+
+	local function fitts(D)
+		return Profile.a + Profile.b * math.log(D / 24 + 1, 2)
 	end
 
 	local function newPlan(target, pos, cursor)
-		local e = pos - cursor
-		local D0 = e.Magnitude
-		local dir = D0 > 0.001 and e.Unit or Vector2.new(1, 0)
 		local rnd = math.random
-		local id = math.log(D0 / 24 + 1, 2)
-		local mt = (Profile.a + Profile.b * id) * (0.9 + 0.2 * rnd()) / math.max(CFG.Speed, 0.1)
-		local ang = rnd() * math.pi * 2
-		local missR = Profile.miss * 0.6 * math.sqrt(rnd())
+		local Hm = CFG.Human
+		local D0 = math.max((pos - cursor).Magnitude, 8)
+		local tm = pickTemplate(D0)
+
+		-- how long the move takes: your Fitts' law time for this distance, with the pace of the recorded move
+		local own = math.max(fitts(math.max(tm.D, 1)), 0.05)
+		local want = fitts(D0) * (0.85 + 0.3 * rnd()) * math.clamp(tm.T / own, 0.7, 1.4) ^ 0.5 / math.max(CFG.Speed, 0.1)
+		local ts = math.clamp(want, 0.08, 1.5) / tm.T
+
+		local delay = Profile.reaction * (0.75 + 0.5 * rnd())
+		if rnd() < 0.4 then
+			delay = delay + 0.05 + 0.1 * rnd() -- sometimes it takes a moment longer to react
+		end
+
+		local endErr = Vector2.zero
+		if rnd() < 0.1 * Hm then -- now and then the move lands clearly off and has to be corrected
+			local ang = rnd() * math.pi * 2
+			endErr = Vector2.new(math.cos(ang), math.sin(ang)) * Profile.miss * (1.5 + 2 * rnd())
+		end
+
 		return {
-			target = target, t0 = os.clock(), delay = Profile.reaction * (0.8 + 0.4 * rnd()),
-			dur = math.clamp(mt, 0.08, 1.2), D0 = D0, dir = dir, perp = Vector2.new(-dir.Y, dir.X),
-			arc = Profile.arc * (0.5 + rnd()), sign = (rnd() < Profile.signBias) and 1 or -1,
-			osD = (rnd() < Profile.osProb) and (Profile.osAmt * D0 * (0.6 + 0.8 * rnd())) or 0,
-			off = Vector2.new(math.cos(ang), math.sin(ang)) * missR,
-			remPrev = 1, Lprev = 0, bumpPrev = 0, stage = 1,
+			target = target, tm = tm, ts = ts, tStart = os.clock() + delay, applied = Vector2.zero,
+			ls = (0.8 + 0.4 * rnd()) * ((rnd() < 0.12) and -1 or 1), endErr = endErr,
+			drift = Vector2.new(gauss(), gauss()) * Profile.miss * 0.4 * Hm,
+			stage = 1, burst = nil, nextDecision = 0,
 			seedA = rnd() * 50 + 0.37, seedB = rnd() * 50 + 0.71,
 		}
 	end
@@ -740,13 +813,22 @@ function Module.build(page, ctx)
 		if not cam then
 			return
 		end
+		dt = math.min(dt, 0.05)
+		local now = os.clock()
+		if now < idleUntil then
+			return
+		end
+		local Hm = CFG.Human
 		local cursor = cursorPos(cam)
 
-		local aim = nil
+		-- the target: keep it while it is alive and near; when it is gone, wait a human moment before the next one
+		local aimRaw = nil
 		if plan then
-			aim = screenOf(plan.target, cam)
-			if not aim or (aim - cursor).Magnitude > CFG.FOV * 1.6 then
+			aimRaw = screenOf(plan.target, cam)
+			if not aimRaw or (aimRaw - cursor).Magnitude > CFG.FOV * 1.6 then
 				plan = nil
+				idleUntil = now + 0.15 + math.random() * 0.25
+				return
 			end
 		end
 		if not plan then
@@ -755,43 +837,93 @@ function Module.build(page, ctx)
 				return
 			end
 			plan = newPlan(target, pos, cursor)
-			aim = pos
+			aimRaw = pos
+			ePrev, lastApplied = nil, Vector2.zero
 		end
 
-		local e = aim + plan.off - cursor
-		local now = os.clock() - plan.t0
-		if now < plan.delay then
-			return
+		-- learn the mouse gain: how many screen px the aim point moved for the mouse px that were sent last frame
+		local eRaw = aimRaw - cursor
+		if ePrev and lastApplied.Magnitude >= 1.5 then
+			gainNum = gainNum * 0.97 + (ePrev - eRaw):Dot(lastApplied)
+			gainDen = gainDen * 0.97 + lastApplied:Dot(lastApplied)
+			if gainDen > 60 then
+				gainK = math.clamp(gainNum / gainDen, 0.15, 5)
+			end
+		end
+		ePrev = eRaw
+
+		-- the aim point is never held on the exact center: it wanders around it (slow random walk)
+		local sigma = Profile.miss * 0.5 * Hm
+		plan.drift = plan.drift + (-plan.drift / 0.7) * dt + Vector2.new(gauss(), gauss()) * sigma * math.sqrt(2 * dt / 0.7)
+
+		local e = aimRaw + plan.drift - cursor
+		if now < plan.tStart then
+			return -- reacting
 		end
 
-		local move = Vector2.zero
+		local moveScreen = Vector2.zero
 		if plan.stage == 1 then
-			local p = math.clamp((now - plan.delay) / plan.dur, 0, 1)
-			local rem = 1 - sOf(p)
-			local g = (plan.remPrev > 0.001) and (rem / plan.remPrev) or 0
-			move = e * (1 - g)
-			local L = plan.sign * plan.arc * plan.D0 * math.sin(math.pi * p)
-			move = move + plan.perp * (L - plan.Lprev)
-			local bump = bumpOf(p)
-			move = move + plan.dir * (plan.osD * (bump - plan.bumpPrev))
-			plan.remPrev, plan.Lprev, plan.bumpPrev = math.max(rem, 0), L, bump
-			if p >= 1 then
+			-- replay one of your own moves, measured against the target as it is right now
+			local tm = plan.tm
+			local tau = (now - plan.tStart) / plan.ts
+			local u, l = sampleTemplate(tm, tau)
+			local etot = e + plan.applied * gainK -- the whole way from where the move started to the target
+			local dn = etot.Magnitude
+			if dn > 0.5 then
+				local dirN = etot / dn
+				local perpN = Vector2.new(-dirN.Y, dirN.X)
+				local w = math.clamp(tau / tm.T, 0, 1)
+				local desired = dirN * (u * dn) + perpN * (l * dn * plan.ls) + plan.endErr * (w * w)
+				moveScreen = desired - plan.applied * gainK
+			end
+			if tau >= tm.T then
 				plan.stage = 2
+				plan.nextDecision = now + 0.05 + math.random() * 0.08
 			end
 		else
-			if e.Magnitude > 2 then
-				move = e * math.clamp(dt * 9, 0, 1)
+			-- holding: short smooth correction bursts, decided every ~0.1-0.3 s from a noisy look at the error
+			if plan.burst then
+				local b = plan.burst
+				local tn = math.clamp((now - b.t0) / b.dur, 0, 1)
+				local mj = tn * tn * tn * (10 - 15 * tn + 6 * tn * tn) -- minimum jerk
+				moveScreen = b.vec * (mj - b.mj)
+				b.mj = mj
+				if tn >= 1 then
+					plan.burst = nil
+					plan.nextDecision = now + 0.06 + math.random() * 0.16
+				end
+			elseif now >= plan.nextDecision then
+				local seen = e + Vector2.new(gauss(), gauss()) * (0.04 * e.Magnitude + Profile.miss * 0.15) * Hm
+				local dz = (2 + Profile.miss * 0.35) * (0.7 + 0.6 * math.random())
+				if seen.Magnitude > dz then
+					local vec = seen * (0.7 + 0.25 * math.random()) -- covers most of it, lands a little short
+					local dur = math.clamp(0.06 + 0.0012 * vec.Magnitude, 0.06, 0.2) / math.max(CFG.Speed, 0.1)
+					plan.burst = { t0 = now, dur = dur, vec = vec, mj = 0 }
+				else
+					plan.nextDecision = now + 0.08 + math.random() * 0.14
+					if math.random() < 0.04 then
+						plan.nextDecision = plan.nextDecision + 0.2 + math.random() * 0.3 -- a short pause
+					end
+				end
 			end
 		end
 
-		local tt = os.clock()
-		move = move + Vector2.new(math.noise(tt * 7, plan.seedA, 0), math.noise(tt * 7, plan.seedB, 1)) * Profile.tremor * 0.9
+		-- to mouse pixels, tremor, speed limit
+		local move = moveScreen / gainK
+		local tt = now
+		move = move + Vector2.new(math.noise(tt * 8, plan.seedA, 0), math.noise(tt * 8, plan.seedB, 1)) * Profile.tremor * Hm * 0.9
+		local cap = Profile.peak * dt * 1.2 * math.max(CFG.Speed, 1)
+		if move.Magnitude > cap then
+			move = move.Unit * cap
+		end
 
 		acc = acc + move
 		local ix = acc.X >= 0 and math.floor(acc.X) or math.ceil(acc.X)
 		local iy = acc.Y >= 0 and math.floor(acc.Y) or math.ceil(acc.Y)
+		lastApplied = Vector2.new(ix, iy)
 		if ix ~= 0 or iy ~= 0 then
-			acc = acc - Vector2.new(ix, iy)
+			acc = acc - lastApplied
+			plan.applied = plan.applied + lastApplied
 			moveMouse(ix, iy)
 		end
 	end
@@ -804,14 +936,14 @@ function Module.build(page, ctx)
 		local ok, err = pcall(function()
 			local shown = isShown(area)
 
-			if shown and state.pending and #data < TRIALS then
+			if shown and state.pending and #data < TRIALS and not Profile then
 				spawnDot()
 			end
 
 			if shown then
 				local p = mouseInArea()
 				local inside = p.X >= 0 and p.Y >= 0 and p.X <= area.AbsoluteSize.X and p.Y <= area.AbsoluteSize.Y
-				marker.Visible = inside and (state.active or #data < TRIALS)
+				marker.Visible = inside and state.active
 				marker.Position = UDim2.fromOffset(p.X, p.Y)
 
 				if state.active then
@@ -839,7 +971,9 @@ function Module.build(page, ctx)
 	updateCounter()
 	refreshStats()
 	if Profile then
-		caption.Text = "Profile loaded from this session. Restart to retrain."
+		state.pending = false
+		caption.Text = loadedFromFile and "Profile loaded from file. Restart to retrain." or "Profile loaded. Restart to retrain."
+		caption.TextColor3 = GREEN
 	end
 
 	return {
