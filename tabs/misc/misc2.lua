@@ -308,10 +308,17 @@ function Misc2.build(container, ctx)
 	end
 
 	-- AUTO RUN: spoofers/disabler.lua starts as soon as this panel is built
+	-- (the main script already runs it first and sets Y1_DISABLER_RAN; this only runs it when misc2 is loaded alone)
 	task.spawn(function()
+		local okEnv, genv = pcall(getgenv)
+		if okEnv and type(genv) == "table" and genv.Y1_DISABLER_RAN then
+			return
+		end
 		local mod, err = loadRepo("spoofers/disabler.lua")
 		if err ~= nil then
 			warn("[misc2] spoofers/disabler.lua failed: " .. tostring(err))
+		elseif okEnv and type(genv) == "table" then
+			genv.Y1_DISABLER_RAN = true
 		end
 	end)
 
